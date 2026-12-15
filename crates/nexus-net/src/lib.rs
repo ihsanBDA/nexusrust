@@ -14,6 +14,7 @@ pub mod http;
 pub mod https;
 pub mod lite;
 pub mod proxy;
+pub mod proxy_server;
 pub mod rate;
 pub mod request;
 
@@ -25,5 +26,6 @@ pub use http::{HttpClient, HttpRequest, HttpResponse, NetFuture};
 pub use https::{HttpsDecision, HttpsOnly};
 pub use lite::{LiteModePolicy, LiteVerdict};
 pub use proxy::{ProxyRouter, ProxyScope};
+pub use proxy_server::FilteringProxy;
 pub use rate::{BandwidthLimit, RateLimiter, TokenBucket};
 pub use request::{RequestMeta, Verdict};
