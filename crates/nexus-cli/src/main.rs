@@ -27,6 +27,8 @@ enum CliError {
     #[error(transparent)]
     Storage(#[from] nexus_storage::StorageError),
     #[error(transparent)]
+    Net(#[from] nexus_net::NetError),
+    #[error(transparent)]
     Tabs(#[from] nexus_core::TabError),
     #[cfg(feature = "gui")]
     #[error("browser: {0}")]
@@ -156,10 +158,15 @@ fn headless() -> Result<(), CliError> {
         }
     }
 
+    let mut filter = nexus_net::AdblockFilter::new();
+    nexus_net::load_starter(&mut filter)?;
+    let stats = nexus_net::load_dir(&directory.join("filters"), &mut filter)?;
+
     println!("window: skipped (--no-window)");
     println!("profile: {}", directory.display());
     println!("config: ok");
     println!("tabs restored: {}", tabs.tabs().len());
+    println!("filters: {} lists, {} rules", stats.lists, stats.rules);
     Ok(())
 }
 

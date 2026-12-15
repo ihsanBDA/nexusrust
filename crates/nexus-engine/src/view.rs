@@ -167,6 +167,9 @@ pub struct ViewSpec {
     pub zoom_percent: u16,
     /// Inject the force-dark stylesheet.
     pub force_dark: bool,
+    /// HTTP proxy every request must pass through, for example the filtering
+    /// proxy. `None` means direct.
+    pub proxy: Option<Url>,
     /// Event sink.
     pub host: Arc<dyn WebViewHost>,
 }
@@ -183,6 +186,7 @@ impl std::fmt::Debug for ViewSpec {
             .field("bounds", &self.bounds)
             .field("zoom_percent", &self.zoom_percent)
             .field("force_dark", &self.force_dark)
+            .field("proxy", &self.proxy)
             .finish_non_exhaustive()
     }
 }

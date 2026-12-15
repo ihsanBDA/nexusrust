@@ -30,6 +30,7 @@ adblock = { version = "0.13", default-features = false, features = [
 nexus-core = { path = "crates/nexus-core" }
 nexus-engine = { path = "crates/nexus-engine" }
 nexus-privacy = { path = "crates/nexus-privacy" }
+nexus-net = { path = "crates/nexus-net" }
 nexus-storage = { path = "crates/nexus-storage" }
 nexus-ui = { path = "crates/nexus-ui" }
 

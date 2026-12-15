@@ -22,6 +22,7 @@ use nexus_engine::{
     EngineError, FindOptions, LoadEvent, ViewBounds, ViewSpec, WebViewBackend, WebViewFactory,
     WryFactory,
 };
+use nexus_net::{AdblockFilter, FilterEngine, FilteringProxy, load_dir, load_starter};
 use nexus_privacy::partition_key;
 use nexus_storage::{RedbSessionStore, Session, SessionStore, SessionTab};
 use nexus_ui::{
@@ -96,6 +97,14 @@ struct Browser {
     find_open: bool,
     find_query: String,
     find_matches: Option<u32>,
+    /// Shared with the proxy thread.
+    filter: Arc<AdblockFilter>,
+    /// Filtering proxy, `None` when the bind failed: views then go direct and
+    /// the status bar says so.
+    proxy: Option<FilteringProxy>,
+    proxy_url: Option<Url>,
+    /// Why filtering is not active, if it is not.
+    filter_problem: Option<String>,
     status: String,
 }
 
@@ -116,6 +125,31 @@ impl Browser {
         let sessions = RedbSessionStore::open(data_dir.join("session.redb"))?;
         let tabs = TabManager::new(config.tabs.max_tabs)?;
 
+        // Filtering: the starter list, then whatever lists the user dropped in
+        // the profile. A failure never stops the browser from opening; it is
+        // reported instead of silently pretending to filter.
+        let mut adblock = AdblockFilter::new();
+        let mut filter_problem = None;
+        if let Err(err) = load_starter(&mut adblock) {
+            filter_problem = Some(err.to_string());
+        }
+        if let Err(err) = load_dir(&data_dir.join("filters"), &mut adblock) {
+            filter_problem = Some(err.to_string());
+        }
+        let filter = Arc::new(adblock);
+        let (proxy, proxy_url, proxy_problem) = if config.privacy.adblock {
+            match FilteringProxy::start(Arc::clone(&filter) as Arc<dyn FilterEngine>) {
+                Ok(proxy) => match Url::parse(&proxy.url()) {
+                    Ok(url) => (Some(proxy), Some(url), None),
+                    Err(err) => (None, None, Some(err.to_string())),
+                },
+                Err(err) => (None, None, Some(err.to_string())),
+            }
+        } else {
+            (None, None, None)
+        };
+        let filter_problem = filter_problem.or(proxy_problem);
+
         let mut browser = Self {
             config,
             host,
@@ -135,6 +169,10 @@ impl Browser {
             find_open: false,
             find_query: String::new(),
             find_matches: None,
+            filter,
+            proxy,
+            proxy_url,
+            filter_problem,
             status: String::new(),
         };
 
@@ -279,6 +317,7 @@ impl Browser {
             bounds: ViewBounds::default(),
             zoom_percent: self.config.appearance.default_zoom_percent,
             force_dark: self.config.appearance.force_dark,
+            proxy: self.proxy_url.clone(),
             host: Arc::clone(&self.host) as Arc<dyn nexus_engine::WebViewHost>,
         };
         let view = self.factory.create(spec)?;
@@ -933,15 +972,29 @@ impl Browser {
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         let capabilities = nexus_engine::wry_backend::capabilities();
+        let stats = self.filter.stats();
+        let blocked = self.proxy.as_ref().map_or(0, FilteringProxy::blocked);
         ui.horizontal(|ui| {
             ui.label(&self.status);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let filter = if capabilities.request_interception {
-                    "in-engine filter"
-                } else {
-                    "proxy filter (Phase 2)"
-                };
-                ui.label(format!("{} · {filter}", capabilities.name));
+                ui.label(capabilities.name);
+                match (&self.filter_problem, self.proxy.is_some()) {
+                    (Some(problem), _) => {
+                        ui.label(format!("filter off: {problem}"));
+                    }
+                    (None, true) if capabilities.request_interception => {
+                        ui.label(format!("in-engine filter · {} rules", stats.rules));
+                    }
+                    (None, true) => {
+                        ui.label(format!(
+                            "proxy filter · {} rules · {blocked} blocked",
+                            stats.rules
+                        ));
+                    }
+                    (None, false) => {
+                        ui.label("direct (filtering off)");
+                    }
+                }
             });
         });
     }

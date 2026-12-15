@@ -17,7 +17,10 @@ use nexus_core::TabId;
 use url::Url;
 use wry::dpi::{PhysicalPosition, PhysicalSize, Position, Size};
 use wry::raw_window_handle::HasWindowHandle;
-use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
+use wry::{
+    NewWindowResponse, PageLoadEvent, ProxyConfig, ProxyEndpoint, Rect, WebContext, WebView,
+    WebViewBuilder,
+};
 
 use crate::error::EngineError;
 use crate::view::{
@@ -159,6 +162,11 @@ impl<W: HasWindowHandle> WebViewFactory for WryFactory<W> {
 
         if spec.force_dark {
             builder = builder.with_initialization_script(style_script(DARK_CSS_ID, FORCE_DARK_CSS));
+        }
+        if let Some(proxy) = &spec.proxy {
+            let host = proxy.host_str().unwrap_or("127.0.0.1").to_owned();
+            let port = proxy.port_or_known_default().unwrap_or(8080).to_string();
+            builder = builder.with_proxy_config(ProxyConfig::Http(ProxyEndpoint { host, port }));
         }
         if let Some(url) = &spec.url {
             builder = builder.with_url(url.as_str());

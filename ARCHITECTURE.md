@@ -178,6 +178,21 @@ Honest limits of this phase, none of them silent:
 - Multi-account containers wired to partitions; HTTPS-only on by default.
 - History full-text search, bookmark tree with tags, encrypted vault.
 
+Status (in progress): the filter engine (`adblock-rust` behind `FilterEngine`),
+the loopback filtering proxy and the starter list are built and wired into the
+shell. Verified on Linux: a page carrying a `doubleclick.net` image loads
+through the proxy, the image request is refused before any upstream connection,
+and the status bar reports `proxy filter · 49 rules · 1 blocked`. Lists in
+`<profile>/filters/*.txt` are loaded next to the starter list, so EasyList drops
+in unchanged. Still missing from this phase: engine-level interception on
+Windows/macOS, containers in the UI, history/bookmark/vault storage, and the
+`https_only` and fingerprint-protection wiring.
+
+What proxy-level filtering can and cannot do is stated where it matters: HTTPS
+requests arrive as a CONNECT tunnel, so only the host is matched there. A rule
+that needs the path cannot fire over TLS, and the browser does not MITM to make
+it possible.
+
 Acceptance: a page with a known ad/tracker set issues zero requests to blocked
 hosts (proxy log); two containers stay logged in as two accounts on one site;
 history search returns in < 20 ms for 100k rows; vault refuses every operation

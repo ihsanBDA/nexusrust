@@ -27,8 +27,9 @@ stream.
 - `config --path <file>`: the loaded configuration as TOML, exit 0.
 - `doctor`: build version, target, a config check line and the crate list,
   exit 0. Version and target vary per build and are not covered by a case.
-- `--no-window`: four lines: `window: skipped (--no-window)`, the profile
-  directory, `config: ok`, and `tabs restored: <count>`, exit 0.
+- `--no-window`: five lines: `window: skipped (--no-window)`, the profile
+  directory, `config: ok`, `tabs restored: <count>`, and
+  `filters: <lists> lists, <rules> rules`, exit 0.
 
 ## Errors
 

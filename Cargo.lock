@@ -2232,6 +2232,7 @@ dependencies = [
  "gtk",
  "nexus-core",
  "nexus-engine",
+ "nexus-net",
  "nexus-privacy",
  "nexus-storage",
  "nexus-ui",
