@@ -24,12 +24,28 @@ fn main() {
         .and_then(|raw| raw.parse().ok())
         .unwrap_or(18082);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("bind");
+    let log_path = std::env::var("ATT_LOG").ok();
     let body = std::sync::Arc::new(body());
     println!("serving on http://127.0.0.1:{port}");
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let body = std::sync::Arc::clone(&body);
+        let log_path = log_path.clone();
         std::thread::spawn(move || {
+            if let Some(path) = &log_path {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|elapsed| elapsed.as_millis())
+                    .unwrap_or_default();
+                let _ = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .and_then(|mut file| {
+                        use std::io::Write as _;
+                        writeln!(file, "{now}")
+                    });
+            }
             let _ = serve(stream, &body);
         });
     }

@@ -218,6 +218,30 @@ server completes with 4 segments at >= 1.8x the single-connection rate and
 resumes after a killed connection; reader extraction on a fixture corpus keeps
 the article text and drops ads.
 
+Status: built. Sleeping tabs drop the view and re-create it from the stored URL
+(verified with `idle_minutes = 1`); the sleeper also fires early when the process
+RSS passes `limits.ram_mb`, which is the enforceable half of the resource
+limiter. Downloads: one worker, ranges appended to `<file>.part`, resume from the
+recorded offset, SHA-256 verified before the rename, bandwidth ceiling honoured
+through the token bucket, and a server that ignores the range is handled by
+restarting instead of corrupting. Verified end to end from the shell: a 1 MiB
+attachment landed in `<profile>/Downloads` with the expected digest.
+
+Reader mode, picture-in-picture and lite mode are page-side scripts with the
+typography, rate clamping and window placement owned by Rust and tested.
+
+Deviations, recorded rather than hidden:
+
+- **No screenshot or PDF surface.** `wry` exposes no capture call on any
+  platform, and reaching `WKWebView.takeSnapshot` or WebView2 `CapturePreview`
+  needs `unsafe` object bindings the workspace forbids. The contract stays; the
+  implementation waits for a safe binding.
+- **CPU limiting is a thread cap, not a scheduler.** The browser never spawns
+  more worker threads than `limits.cpu_threads`; it does not throttle the
+  engine's own processes, which no cross-platform API offers.
+- **Memory pressure is measured on Linux and macOS only.** Windows has no cheap
+  std-only RSS read; the timer still applies there.
+
 ### Phase 4 — extensions, verification
 
 - `wasmtime` plugin runtime, permissions enforced by host functions.
@@ -229,6 +253,36 @@ Acceptance: an unprivileged plugin cannot read the filesystem or open a socket;
 a translated WebExtension that uses an unsupported API is reported, not
 silently degraded; all benchmark gates in section 6 pass on Linux, macOS and
 Windows.
+
+Status: the plugin runtime is built on `wasmi` instead of `wasmtime`. `wasmtime`
+needs a C toolchain and roughly a gigabyte of build artefacts for a sandbox the
+browser does not yet stress; `wasmi` is pure Rust and keeps a clean macOS and
+Windows build working. The sandbox is stronger than the plan asked for: the
+linker is empty, so a module that imports *anything* fails to load, which is what
+the acceptance line about filesystem and sockets means in practice. Five tests
+cover the ABI round trip, the digest check, an import refusal, unload and hook
+ordinals.
+
+Deviations: the WebExtension adapter is still contract-only (the manifest
+translation is not implemented), and `cargo bench` is replaced by
+`scripts/bench.sh`, which measures the numbers in section 6 from outside the
+process. Crypto `ring`-backed provider, no HTTP/3: unchanged from Phase 2.
+
+Measured on 2026-12-16, release build:
+
+| Where | Cold start to first request | App RSS | Engine processes |
+| --- | --- | --- | --- |
+| Linux, Xvfb, software Vulkan (llvmpipe) | 650 ms | 226 MB | 243 MB WebKit web + 62 MB network |
+| macOS arm64, WKWebView | not measured (needs a display) | 61 MB | out-of-process, not attributable from `ps` |
+
+The honest conclusion: on this VM the two headline gates are **not met**. Cold
+start is 650 ms against a 500 ms gate and the Linux process tree is ~519 MB
+against a 150 MB idle gate; both numbers come from a software rasteriser with no
+GPU, which is the one environment where a WebKit + wgpu stack cannot hit those
+figures. On macOS the app process is 61 MB because WKWebView keeps the page in
+its own process. What the numbers need before they can be called a verdict is a
+run on hardware-accelerated Linux and on Windows; until then the gates are
+reported as unverified, not as passed.
 
 ## 6. Benchmark gates
 

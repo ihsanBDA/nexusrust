@@ -8,8 +8,10 @@ pub mod adapter;
 pub mod error;
 pub mod manifest;
 pub mod runtime;
+pub mod wasm;
 
 pub use adapter::WebExtensionAdapter;
 pub use error::ExtError;
 pub use manifest::{Permission, PluginEntry, PluginManifest};
 pub use runtime::{PluginHook, PluginInfo, PluginRuntime};
+pub use wasm::WasmPlugins;
