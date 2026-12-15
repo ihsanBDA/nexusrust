@@ -27,10 +27,13 @@ use nexus_net::{
     load_starter,
 };
 use nexus_privacy::{Container, ContainerStore, partition_key};
-use nexus_storage::{JsonContainerStore, RedbSessionStore, Session, SessionStore, SessionTab};
+use nexus_storage::{
+    HistoryQuery, HistoryStore, JsonContainerStore, NewVisit, RedbHistoryStore, RedbSessionStore,
+    Session, SessionStore, SessionTab, Visit,
+};
 use nexus_ui::{
-    OmniboxInput, ShellAction, SplitAxis, SplitLayout, Suggestion, SuggestionKind, parse_omnibox,
-    rank_suggestions,
+    OmniboxCommand, OmniboxInput, ShellAction, SplitAxis, SplitLayout, Suggestion, SuggestionKind,
+    parse_omnibox, rank_suggestions,
 };
 use url::Url;
 
@@ -110,6 +113,10 @@ struct Browser {
     filter_problem: Option<String>,
     container_store: JsonContainerStore,
     containers: Vec<Container>,
+    history: RedbHistoryStore,
+    /// Recent visits, loaded when the history panel opens.
+    history_rows: Vec<Visit>,
+    history_open: bool,
     /// The container switcher is a panel, toggled by the toolbar.
     containers_open: bool,
     status: String,
@@ -130,6 +137,7 @@ impl Browser {
             data_dir.join("engine"),
         );
         let sessions = RedbSessionStore::open(data_dir.join("session.redb"))?;
+        let history = RedbHistoryStore::open(data_dir.join("history.redb"))?;
         let tabs = TabManager::new(config.tabs.max_tabs)?;
 
         // Filtering: the starter list, then whatever lists the user dropped in
@@ -197,6 +205,9 @@ impl Browser {
             container_store,
             containers,
             containers_open: false,
+            history,
+            history_rows: Vec::new(),
+            history_open: false,
             status: String::new(),
         };
         if let Some(problem) = container_problem {
@@ -276,6 +287,99 @@ impl Browser {
         let id = container.id;
         self.containers.push(container);
         self.open_tab_in(id, false, None);
+    }
+
+    /// Records the tab's current page unless it is private. A failure is
+    /// reported in the status bar: silently losing history is worse than a line
+    /// of noise.
+    fn record_visit(&mut self, tab: TabId) {
+        if self.private_tabs.contains(&tab) {
+            return;
+        }
+        let Some(entry) = self.tabs.get(tab) else {
+            return;
+        };
+        let Some(url) = entry.url.clone() else { return };
+        let visit = NewVisit {
+            url,
+            title: entry.title.clone(),
+            visited_ms: now_ms(),
+            profile: self.profile,
+            container: entry.container,
+            private: false,
+        };
+        if let Err(err) = self.history.record(visit) {
+            self.status = err.to_string();
+            return;
+        }
+        if self.history_open {
+            self.refresh_history();
+        }
+    }
+
+    fn open_history(&mut self) {
+        self.history_open = true;
+        self.refresh_history();
+    }
+
+    fn refresh_history(&mut self) {
+        let query = HistoryQuery {
+            limit: 50,
+            ..HistoryQuery::default()
+        };
+        match self.history.search(&query) {
+            Ok(rows) => self.history_rows = rows,
+            Err(err) => self.status = err.to_string(),
+        }
+    }
+
+    fn history_panel(&mut self, ui: &mut egui::Ui, actions: &mut Vec<ShellAction>) {
+        let mut chosen = None;
+        let mut close = false;
+        let mut clear = false;
+        ui.horizontal(|ui| {
+            ui.label(format!("History · {} visits", self.history_rows.len()));
+            if ui.button("Clear").clicked() {
+                clear = true;
+            }
+            if ui.button("Close").clicked() {
+                close = true;
+            }
+        });
+        egui::ScrollArea::vertical()
+            .max_height(220.0)
+            .id_salt("nexus-history")
+            .show(ui, |ui| {
+                for visit in &self.history_rows {
+                    let title = if visit.title.is_empty() {
+                        visit.url.as_str()
+                    } else {
+                        visit.title.as_str()
+                    };
+                    let text = format!("{title}   {}", visit.url);
+                    if ui.selectable_label(false, text).clicked() {
+                        chosen = Some(visit.url.clone());
+                    }
+                }
+            });
+        if let Some(url) = chosen {
+            if let Some(tab) = self.tabs.active() {
+                actions.push(ShellAction::Navigate {
+                    tab,
+                    input: url.to_string(),
+                });
+            }
+            self.history_open = false;
+        }
+        if clear {
+            if let Err(err) = self.history.clear() {
+                self.status = err.to_string();
+            }
+            self.refresh_history();
+        }
+        if close {
+            self.history_open = false;
+        }
     }
 
     fn container_of(&self, tab: TabId) -> Option<ContainerId> {
@@ -426,6 +530,7 @@ impl Browser {
             Ok(OmniboxInput::Calculator(expression)) => {
                 self.status = format!("{expression} — the calculator panel is not wired yet");
             }
+            Ok(OmniboxInput::Command(OmniboxCommand::History)) => self.open_history(),
             Ok(OmniboxInput::Command(command)) => {
                 self.status = format!(":{command:?} arrives in a later phase");
             }
@@ -528,6 +633,7 @@ impl Browser {
                     self.status.clear();
                 }
                 self.save_session();
+                self.record_visit(tab);
             }
             LoadEvent::Failed { url, message } => {
                 self.loading.remove(&tab);
@@ -1203,6 +1309,9 @@ impl eframe::App for Browser {
         egui::Panel::top("nexus-toolbar").show(ui, |ui| self.toolbar(ui, &mut actions));
         if self.containers_open {
             egui::Panel::top("nexus-containers").show(ui, |ui| self.container_panel(ui));
+        }
+        if self.history_open {
+            egui::Panel::top("nexus-history").show(ui, |ui| self.history_panel(ui, &mut actions));
         }
         if !self.suggestions.is_empty() {
             egui::Panel::top("nexus-suggestions")
