@@ -7,12 +7,14 @@
 
 pub mod container;
 pub mod cookie;
+pub mod default_fingerprint;
 pub mod error;
 pub mod fingerprint;
 pub mod partition;
 
 pub use container::{Container, ContainerStore};
 pub use cookie::{CookiePolicy, JarScope};
+pub use default_fingerprint::DefaultFingerprintPolicy;
 pub use error::PrivacyError;
 pub use fingerprint::{FingerprintPolicy, FingerprintProfile, fingerprint_seed};
 pub use partition::{PartitionId, PartitionManager, partition_key};

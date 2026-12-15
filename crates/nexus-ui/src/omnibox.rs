@@ -23,6 +23,8 @@ pub enum OmniboxCommand {
     History,
     /// `:bookmarks`
     Bookmarks,
+    /// `:vault` - the password vault
+    Vault,
     /// `:extensions`
     Extensions,
     /// `:clear` - clear browsing data
@@ -40,6 +42,7 @@ impl OmniboxCommand {
             "downloads" => Some(Self::Downloads),
             "history" => Some(Self::History),
             "bookmarks" => Some(Self::Bookmarks),
+            "vault" => Some(Self::Vault),
             "extensions" => Some(Self::Extensions),
             "clear" => Some(Self::ClearData),
             _ => None,

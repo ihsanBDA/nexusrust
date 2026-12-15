@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NexusRust changelog</title>
+  <meta name="description" content="NexusRust release history: what shipped in each version and what is planned next.">
+  <meta name="theme-color" content="#07090c">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/css/style.css">
+  <meta property="og:title" content="NexusRust changelog">
+  <meta property="og:description" content="Version history and roadmap for the NexusRust browser.">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://nexusrust.defortz.my.id/changelog.html">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap">
+      <a class="brand" href="/">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="#0d1218" stroke="#2a3a4d"/>
+          <path d="M9 22V10l7 8.5V10M20 10v12h4" fill="none" stroke="#ff7a45" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        NexusRust
+        <small>v0.1.0 pre-release</small>
+      </a>
+      <nav class="site-nav" aria-label="Main">
+        <a href="/#features" class="nav-optional">Features</a>
+        <a href="/#performance" class="nav-optional">Performance</a>
+        <a href="/downloads.html">Downloads</a>
+        <a href="/docs.html">Docs</a>
+        <a href="/changelog.html" aria-current="page">Changelog</a>
+        <span class="nav-cta"><a href="https://github.com/ihsanBDA/nexusrust" rel="noopener">GitHub</a></span>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="wrap">
+      <div class="page-head">
+        <h1>Changelog</h1>
+        <p class="lede">
+          Newest first. A version is listed as released only when its artefacts exist in
+          <code>/releases/v&lt;version&gt;/</code>; entries marked <em>unreleased</em> describe the
+          source tree today and are not downloadable builds.
+        </p>
+      </div>
+
+      <div class="release-list">
+        <article class="release-entry" id="v0-1-0">
+          <header>
+            <h2>v0.1.0</h2>
+            <span class="tag tag-pre">Unreleased</span>
+            <span class="tag">Phase 2 in progress</span>
+          </header>
+          <p>
+            The first usable shell: a real window around a real webview, with the privacy and
+            storage layers behind it. Engine code was not started before the contracts were tested.
+          </p>
+
+          <h3>Browser shell</h3>
+          <ul>
+            <li>GPU-drawn <code>egui</code> chrome with one platform view per visible pane.</li>
+            <li>Horizontal and vertical tab strip, tab reflow, container-coloured labels.</li>
+            <li>Omnibox with suggestions and fixed precedence: command, calculator, URL, search.</li>
+            <li>Back, forward, reload, stop, find-in-page, force dark.</li>
+            <li>Split view with 2 to 4 panes; a divider cannot collapse a pane below 10%.</li>
+            <li>Session restore from <code>redb</code>, written on tab change, load completion and exit.</li>
+          </ul>
+
+          <h3>Network &amp; privacy</h3>
+          <ul>
+            <li>Native filter engine on <code>adblock-rust</code>; starter list plus any <code>*.txt</code> in the profile's <code>filters/</code>.</li>
+            <li>Loopback filtering proxy for platforms without a request hook (Linux/WebKitGTK).</li>
+            <li>HTTPS-only by default: upgrade on navigation, 307 upgrade in the proxy, loopback exempt.</li>
+            <li>Multi-account containers, one storage partition each, toolbar switcher.</li>
+          </ul>
+
+          <h3>Storage</h3>
+          <ul>
+            <li><code>redb</code> visit history with search, recorded from the shell.</li>
+            <li>Bookmark tree with folders, tags and ordering.</li>
+            <li>Encrypted password vault: Argon2id + XChaCha20-Poly1305, refuses every operation while locked. No UI yet.</li>
+            <li>Typed errors end to end; no <code>unwrap</code>, no <code>expect</code>, no <code>unsafe</code> in library code.</li>
+          </ul>
+
+          <h3>Diagnostics</h3>
+          <ul>
+            <li><code>nexus doctor</code>, <code>nexus limits</code>, <code>nexus config</code>, <code>nexus --no-window</code>.</li>
+            <li>Workspace gates: <code>cargo fmt --check</code>, <code>cargo clippy -D warnings</code>, <code>cargo test --workspace</code>.</li>
+          </ul>
+
+          <h3>Known gaps</h3>
+          <ul>
+            <li>Keyboard accelerators while a page has focus.</li>
+            <li>Tab sleeping and RAM/CPU ceiling enforcement — idle RAM gate not met.</li>
+            <li>Segmented, resumable download transfer loop.</li>
+            <li>Reader-mode scorer and typography UI.</li>
+            <li>WASM plugin runtime and WebExtension adapter.</li>
+          </ul>
+        </article>
+
+        <article class="release-entry" id="roadmap">
+          <header>
+            <h2>Roadmap</h2>
+            <span class="tag">Not scheduled</span>
+          </header>
+          <p>
+            Ordered by the phase plan in <code>ARCHITECTURE.md</code>. Nothing here has a promised
+            date; a gate that regresses blocks a release rather than shipping as a known issue.
+          </p>
+          <h3>Next</h3>
+          <ul>
+            <li>Accelerator layer so <code>Ctrl+T</code>, <code>Ctrl+W</code> and <code>Ctrl+D</code> work with a focused page.</li>
+            <li>Sleeping tabs: release the platform view, keep tab state, wake on activation.</li>
+            <li>Resource limiter enforcement: RAM ceiling, CPU thread cap, bandwidth ceilings.</li>
+            <li>Segmented download manager with resume and SHA-256 verification.</li>
+            <li>Reader extraction and typography controls.</li>
+            <li>Fingerprint policy wiring per container; engine-level interception on Windows and macOS.</li>
+          </ul>
+          <h3>Later</h3>
+          <ul>
+            <li><code>wasmtime</code> plugin runtime with capability-enforced host functions.</li>
+            <li>WebExtension manifest adapter that reports unsupported keys instead of degrading silently.</li>
+            <li>Benchmark harness in CI for startup, RSS, tab switch and filter decisions across all three platforms.</li>
+            <li>PDF handling and an open decision on Tor transport.</li>
+          </ul>
+        </article>
+
+        <article class="release-entry" id="release-format">
+          <header>
+            <h2>Release format</h2>
+            <span class="tag">Reference</span>
+          </header>
+          <p>
+            Artefacts follow <code>NexusRust-&lt;version&gt;-&lt;arch|universal&gt;.&lt;ext&gt;</code>
+            and live in a per-version folder. The website and the desktop auto-updater read the same
+            manifest:
+          </p>
+          <pre><code>/releases/
+  latest.json
+  v0.1.0/
+    SHA256SUMS
+    NexusRust-0.1.0-x86_64.msi
+    NexusRust-0.1.0-x86_64-portable.zip
+    NexusRust-0.1.0-universal.dmg
+    NexusRust-0.1.0-x86_64.AppImage
+    NexusRust-0.1.0-amd64.deb
+    NexusRust-0.1.0-x86_64.rpm</code></pre>
+          <p>
+            <code>latest.json</code> is generated by
+            <code>scripts/release/generate-manifest.sh</code> from the files on disk — never edited
+            by hand. It carries <code>version</code>, <code>channel</code>,
+            <code>released_at</code> and, per platform, each file's name, URL, byte size and
+            SHA-256.
+          </p>
+        </article>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-grid">
+        <div class="footer-about">
+          <a class="brand brand-footer" href="/">
+            <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+              <rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="#0d1218" stroke="#2a3a4d"/>
+              <path d="M9 22V10l7 8.5V10M20 10v12h4" fill="none" stroke="#ff7a45" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            NexusRust
+          </a>
+          <p>A lean, private desktop browser built in Rust. Pre-release: v0.1.0.</p>
+        </div>
+        <div>
+          <h3>Product</h3>
+          <ul>
+            <li><a href="/#features">Features</a></li>
+            <li><a href="/#performance">Performance</a></li>
+            <li><a href="/downloads.html">Downloads</a></li>
+            <li><a href="/changelog.html">Changelog</a></li>
+          </ul>
+        </div>
+        <div>
+          <h3>Resources</h3>
+          <ul>
+            <li><a href="/docs.html">Documentation</a></li>
+            <li><a href="/docs.html#verify">Verify a download</a></li>
+            <li><a href="https://github.com/ihsanBDA/nexusrust/blob/main/ARCHITECTURE.md" rel="noopener">Architecture</a></li>
+            <li><a href="https://github.com/ihsanBDA/nexusrust" rel="noopener">Source code</a></li>
+          </ul>
+        </div>
+        <div>
+          <h3>Project</h3>
+          <ul>
+            <li><a href="https://github.com/ihsanBDA/nexusrust/issues" rel="noopener">Issues</a></li>
+            <li><a href="https://github.com/ihsanBDA/nexusrust/releases" rel="noopener">GitHub releases</a></li>
+            <li><a href="https://github.com/ihsanBDA/nexusrust/blob/main/LICENSE" rel="noopener">MPL-2.0 licence</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>© <span data-year>2026</span> NexusRust contributors · MPL-2.0</span>
+        <span>No cookies on this site. No analytics. Static HTML.</span>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="/assets/js/site.js"></script>
+</body>
+</html>

@@ -160,6 +160,9 @@ impl<W: HasWindowHandle> WebViewFactory for WryFactory<W> {
                 }
             });
 
+        for script in &spec.scripts {
+            builder = builder.with_initialization_script(script);
+        }
         if spec.force_dark {
             builder = builder.with_initialization_script(style_script(DARK_CSS_ID, FORCE_DARK_CSS));
         }

@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Download NexusRust — Windows, macOS, Linux</title>
+  <meta name="description" content="Download NexusRust installers and portable builds for Windows, macOS (Apple Silicon and Intel) and Linux, with SHA-256 checksums for every artefact.">
+  <meta name="theme-color" content="#07090c">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/css/style.css">
+  <meta property="og:title" content="Download NexusRust">
+  <meta property="og:description" content="Windows .msi and portable zip, macOS universal .dmg, Linux AppImage, deb and rpm. Every artefact has a SHA-256.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://nexusrust.defortz.my.id/downloads.html">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap">
+      <a class="brand" href="/">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="#0d1218" stroke="#2a3a4d"/>
+          <path d="M9 22V10l7 8.5V10M20 10v12h4" fill="none" stroke="#ff7a45" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        NexusRust
+        <small>v0.1.0 pre-release</small>
+      </a>
+      <nav class="site-nav" aria-label="Main">
+        <a href="/#features" class="nav-optional">Features</a>
+        <a href="/#performance" class="nav-optional">Performance</a>
+        <a href="/downloads.html" aria-current="page">Downloads</a>
+        <a href="/docs.html">Docs</a>
+        <a href="/changelog.html" class="nav-optional">Changelog</a>
+        <span class="nav-cta"><a href="https://github.com/ihsanBDA/nexusrust" rel="noopener">GitHub</a></span>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="wrap">
+      <div class="page-head">
+        <span class="kicker">Releases</span>
+        <h1>Download NexusRust</h1>
+        <p class="lede">
+          Every build is reproducible from the tagged source and ships with a SHA-256 checksum.
+          The page reads <code>/releases/latest.json</code>, so it always shows the newest published
+          release without a manual edit.
+        </p>
+        <div class="release-status" data-release-status aria-live="polite">
+          <span class="ver">checking…</span>
+        </div>
+      </div>
+
+      <div class="grid platform-grid" data-release-root>
+        <div class="skeleton" aria-hidden="true"></div>
+        <div class="skeleton" aria-hidden="true"></div>
+        <div class="skeleton" aria-hidden="true"></div>
+      </div>
+
+      <noscript>
+        <div class="notice">
+          <strong>JavaScript is off, so the release manifest cannot be rendered.</strong>
+          Download the files directly from <code>/releases/</code> — open the version folder and read
+          <code>SHA256SUMS</code> inside it. Every artefact name includes the version, platform and
+          architecture.
+        </div>
+      </noscript>
+
+      <section class="verify" id="verify">
+        <h2>Verify what you downloaded</h2>
+        <p>
+          Compare the printed hash with the value on this page (the copy button copies the exact
+          string). A mismatch means a truncated or modified file: delete it and download again.
+        </p>
+        <div class="grid grid-3">
+          <div class="card">
+            <h3>Linux</h3>
+            <pre><code>sha256sum NexusRust-0.1.0-x86_64.AppImage
+
+# or against a checksum file
+sha256sum -c NexusRust-0.1.0-x86_64.AppImage.sha256</code></pre>
+            <a class="copy-btn" href="#verify" data-copy="sha256sum NexusRust-0.1.0-x86_64.AppImage">Copy command</a>
+          </div>
+          <div class="card">
+            <h3>macOS</h3>
+            <pre><code>shasum -a 256 NexusRust-0.1.0-universal.dmg</code></pre>
+            <a class="copy-btn" href="#verify" data-copy="shasum -a 256 NexusRust-0.1.0-universal.dmg">Copy command</a>
+          </div>
+          <div class="card">
+            <h3>Windows (PowerShell)</h3>
+            <pre><code>Get-FileHash .\NexusRust-0.1.0-x86_64.msi -Algorithm SHA256</code></pre>
+            <a class="copy-btn" href="#verify" data-copy="Get-FileHash .\NexusRust-0.1.0-x86_64.msi -Algorithm SHA256">Copy command</a>
+          </div>
+        </div>
+        <p class="footnote">
+          Replace the file name with the artefact you downloaded; the version in the example is
+          v0.1.0. Hashes in the cards above come from the live manifest, not from this page.
+        </p>
+      </section>
+
+      <section class="section section-tight">
+        <div class="grid grid-2">
+          <div class="card">
+            <h3>Build it yourself</h3>
+            <p>
+              Prefer to compile? Linux needs the WebKitGTK 4.1 headers, then one cargo command:
+            </p>
+            <pre><code>sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev
+git clone https://github.com/ihsanBDA/nexusrust
+cd nexusrust
+cargo run -p nexus-cli</code></pre>
+          </div>
+          <div class="card">
+            <h3>Release channels</h3>
+            <p>
+              <strong class="text-strong">stable</strong> is what this page serves.
+              Pre-release tags publish to the same directory with a higher version and are marked on
+              the <a href="/changelog.html">changelog</a>.
+            </p>
+            <p>
+              <a href="/releases/">Browse the release archive</a> — every version folder keeps its
+              artefacts and checksums.
+            </p>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-grid">
+        <div class="footer-about">
+          <a class="brand brand-footer" href="/">
+            <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+              <rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="#0d1218" stroke="#2a3a4d"/>
+              <path d="M9 22V10l7 8.5V10M20 10v12h4" fill="none" stroke="#ff7a45" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            NexusRust
+          </a>
+          <p>A lean, private desktop browser built in Rust. Pre-release: v0.1.0.</p>
+        </div>
+        <div>
+          <h3>Product</h3>
+          <ul>
+            <li><a href="/#features">Features</a></li>
+            <li><a href="/#performance">Performance</a></li>
+            <li><a href="/downloads.html">Downloads</a></li>
+            <li><a href="/changelog.html">Changelog</a></li>
+          </ul>
+        </div>
+        <div>
+          <h3>Resources</h3>
+          <ul>
+            <li><a href="/docs.html">Documentation</a></li>
+            <li><a href="/docs.html#verify">Verify a download</a></li>
+            <li><a href="https://github.com/ihsanBDA/nexusrust/blob/main/ARCHITECTURE.md" rel="noopener">Architecture</a></li>
+            <li><a href="https://github.com/ihsanBDA/nexusrust" rel="noopener">Source code</a></li>
+          </ul>
+        </div>
+        <div>
+          <h3>Project</h3>
+          <ul>
+            <li><a href="https://github.com/ihsanBDA/nexusrust/issues" rel="noopener">Issues</a></li>
+            <li><a href="https://github.com/ihsanBDA/nexusrust/releases" rel="noopener">GitHub releases</a></li>
+            <li><a href="https://github.com/ihsanBDA/nexusrust/blob/main/LICENSE" rel="noopener">MPL-2.0 licence</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>© <span data-year>2026</span> NexusRust contributors · MPL-2.0</span>
+        <span>No cookies on this site. No analytics. Static HTML.</span>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="/assets/js/site.js"></script>
+  <script type="module" src="/assets/js/downloads.js"></script>
+</body>
+</html>

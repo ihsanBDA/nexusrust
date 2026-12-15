@@ -26,11 +26,14 @@ use nexus_net::{
     AdblockFilter, FilterEngine, FilteringProxy, HttpsDecision, HttpsOnly, ProxyOptions, load_dir,
     load_starter,
 };
-use nexus_privacy::{Container, ContainerStore, partition_key};
+use nexus_privacy::{
+    Container, ContainerStore, DefaultFingerprintPolicy, FingerprintPolicy, partition_key,
+};
 use nexus_storage::{
-    Bookmark, BookmarkKind, BookmarkStore, HistoryQuery, HistoryStore, JsonContainerStore,
-    NewBookmark, NewVisit, RedbBookmarkStore, RedbHistoryStore, RedbSessionStore, Session,
-    SessionStore, SessionTab, Visit,
+    Bookmark, BookmarkKind, BookmarkStore, Credential, CredentialSummary, EncryptedVault,
+    HistoryQuery, HistoryStore, JsonContainerStore, NewBookmark, NewVisit, PasswordVault,
+    RedbBookmarkStore, RedbHistoryStore, RedbSessionStore, SecretString, Session, SessionStore,
+    SessionTab, Visit,
 };
 use nexus_ui::{
     OmniboxCommand, OmniboxInput, ShellAction, SplitAxis, SplitLayout, Suggestion, SuggestionKind,
@@ -121,6 +124,14 @@ struct Browser {
     bookmarks: RedbBookmarkStore,
     bookmark_rows: Vec<Bookmark>,
     bookmarks_open: bool,
+    vault: EncryptedVault,
+    vault_rows: Vec<CredentialSummary>,
+    vault_open: bool,
+    /// Master password being typed. Cleared as soon as it is used.
+    vault_master: String,
+    vault_username: String,
+    vault_password: String,
+    vault_save_open: bool,
     /// The container switcher is a panel, toggled by the toolbar.
     containers_open: bool,
     status: String,
@@ -143,6 +154,7 @@ impl Browser {
         let sessions = RedbSessionStore::open(data_dir.join("session.redb"))?;
         let history = RedbHistoryStore::open(data_dir.join("history.redb"))?;
         let bookmarks = RedbBookmarkStore::open(data_dir.join("bookmarks.redb"))?;
+        let vault = EncryptedVault::in_profile(data_dir);
         let tabs = TabManager::new(config.tabs.max_tabs)?;
 
         // Filtering: the starter list, then whatever lists the user dropped in
@@ -216,6 +228,13 @@ impl Browser {
             bookmarks,
             bookmark_rows: Vec::new(),
             bookmarks_open: false,
+            vault,
+            vault_rows: Vec::new(),
+            vault_open: false,
+            vault_master: String::new(),
+            vault_username: String::new(),
+            vault_password: String::new(),
+            vault_save_open: false,
             status: String::new(),
         };
         if let Some(problem) = container_problem {
@@ -513,6 +532,146 @@ impl Browser {
         }
     }
 
+    // --------------------------------------------------------------- vault
+
+    fn open_vault(&mut self) {
+        self.vault_open = true;
+        self.refresh_vault();
+    }
+
+    fn refresh_vault(&mut self) {
+        if !self.vault.is_unlocked() {
+            self.vault_rows.clear();
+            return;
+        }
+        match self.vault.list() {
+            Ok(rows) => self.vault_rows = rows,
+            Err(err) => self.status = err.to_string(),
+        }
+    }
+
+    fn unlock_vault(&mut self) {
+        let master = SecretString::new(std::mem::take(&mut self.vault_master));
+        match self.vault.unlock(&master) {
+            Ok(()) => {
+                self.status = "vault unlocked".to_owned();
+                self.refresh_vault();
+            }
+            Err(err) => {
+                self.vault.lock();
+                self.status = err.to_string();
+            }
+        }
+    }
+
+    /// Saves the login typed in the form for the active page's origin.
+    fn save_credential(&mut self) {
+        let Some(tab) = self.tabs.active() else {
+            self.status = "no page to save".to_owned();
+            return;
+        };
+        let Some(entry) = self.tabs.get(tab) else {
+            return;
+        };
+        let Some(url) = entry.url.clone() else {
+            self.status = "this tab has no page yet".to_owned();
+            return;
+        };
+        let mut origin = url.clone();
+        origin.set_path("/");
+        origin.set_query(None);
+        origin.set_fragment(None);
+
+        let credential = Credential {
+            id: None,
+            origin,
+            username: self.vault_username.trim().to_owned(),
+            password: SecretString::new(std::mem::take(&mut self.vault_password)),
+            notes: None,
+        };
+        if credential.username.is_empty() || credential.password.is_empty() {
+            self.status = "a login needs a user name and a password".to_owned();
+            return;
+        }
+        match self.vault.put(&credential) {
+            Ok(_) => {
+                self.status = "login saved".to_owned();
+                self.vault_username.clear();
+                self.vault_save_open = false;
+                self.refresh_vault();
+            }
+            Err(err) => self.status = err.to_string(),
+        }
+    }
+
+    fn vault_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Vault");
+            if ui.button("Close").clicked() {
+                self.vault_open = false;
+            }
+            if self.vault.is_unlocked() && ui.button("Lock").clicked() {
+                self.vault.lock();
+                self.vault_rows.clear();
+                self.vault_save_open = false;
+            }
+        });
+
+        if !self.vault.is_unlocked() {
+            ui.horizontal(|ui| {
+                ui.label("Master password:");
+                let response =
+                    ui.add(egui::TextEdit::singleline(&mut self.vault_master).password(true));
+                let submitted =
+                    response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                if submitted || ui.button("Unlock").clicked() {
+                    self.unlock_vault();
+                }
+            });
+            ui.label("The vault stays encrypted on disk; the master password is never stored.");
+            return;
+        }
+
+        ui.horizontal(|ui| {
+            if ui.button("Save this page").clicked() {
+                self.vault_save_open = !self.vault_save_open;
+            }
+            ui.label(format!("{} logins", self.vault_rows.len()));
+        });
+        if self.vault_save_open {
+            ui.horizontal(|ui| {
+                ui.label("User:");
+                ui.add(egui::TextEdit::singleline(&mut self.vault_username).desired_width(160.0));
+                ui.label("Password:");
+                ui.add(egui::TextEdit::singleline(&mut self.vault_password).password(true));
+                if ui.button("Save").clicked() {
+                    self.save_credential();
+                }
+            });
+        }
+
+        let mut remove = None;
+        egui::ScrollArea::vertical()
+            .max_height(160.0)
+            .id_salt("nexus-vault")
+            .show(ui, |ui| {
+                for summary in &self.vault_rows {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{}   {}", summary.origin, summary.username));
+                        if ui.small_button("x").clicked() {
+                            remove = Some(summary.id);
+                        }
+                    });
+                }
+            });
+        if let Some(id) = remove {
+            if let Err(err) = self.vault.delete(id) {
+                self.status = err.to_string();
+            }
+            self.refresh_vault();
+        }
+    }
+
     fn container_of(&self, tab: TabId) -> Option<ContainerId> {
         self.tabs.get(tab).map(|entry| entry.container)
     }
@@ -640,6 +799,13 @@ impl Browser {
             zoom_percent: self.config.appearance.default_zoom_percent,
             force_dark: self.config.appearance.force_dark,
             proxy: self.proxy_url.clone(),
+            scripts: if self.config.privacy.fingerprint_protection {
+                let policy = DefaultFingerprintPolicy;
+                let profile = policy.profile_for(self.profile, entry.container);
+                vec![policy.script(&profile)]
+            } else {
+                Vec::new()
+            },
             host: Arc::clone(&self.host) as Arc<dyn nexus_engine::WebViewHost>,
         };
         let view = self.factory.create(spec)?;
@@ -663,6 +829,7 @@ impl Browser {
             }
             Ok(OmniboxInput::Command(OmniboxCommand::History)) => self.open_history(),
             Ok(OmniboxInput::Command(OmniboxCommand::Bookmarks)) => self.open_bookmarks(),
+            Ok(OmniboxInput::Command(OmniboxCommand::Vault)) => self.open_vault(),
             Ok(OmniboxInput::Command(command)) => {
                 self.status = format!(":{command:?} arrives in a later phase");
             }
@@ -1453,6 +1620,9 @@ impl eframe::App for Browser {
         if self.bookmarks_open {
             egui::Panel::top("nexus-bookmarks")
                 .show(ui, |ui| self.bookmarks_panel(ui, &mut actions));
+        }
+        if self.vault_open {
+            egui::Panel::top("nexus-vault").show(ui, |ui| self.vault_panel(ui));
         }
         if !self.suggestions.is_empty() {
             egui::Panel::top("nexus-suggestions")

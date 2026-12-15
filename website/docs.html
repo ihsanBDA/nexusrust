@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NexusRust docs — omnibox, containers, limits, downloads</title>
+  <meta name="description" content="NexusRust user guide: omnibox commands, multi-account containers, resource limiter, filter lists, downloads and download verification.">
+  <meta name="theme-color" content="#07090c">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/css/style.css">
+  <meta property="og:title" content="NexusRust documentation">
+  <meta property="og:description" content="Omnibox commands, containers, resource limits, filter lists and release verification.">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://nexusrust.defortz.my.id/docs.html">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap">
+      <a class="brand" href="/">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="#0d1218" stroke="#2a3a4d"/>
+          <path d="M9 22V10l7 8.5V10M20 10v12h4" fill="none" stroke="#ff7a45" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        NexusRust
+        <small>v0.1.0 pre-release</small>
+      </a>
+      <nav class="site-nav" aria-label="Main">
+        <a href="/#features" class="nav-optional">Features</a>
+        <a href="/#performance" class="nav-optional">Performance</a>
+        <a href="/downloads.html">Downloads</a>
+        <a href="/docs.html" aria-current="page">Docs</a>
+        <a href="/changelog.html" class="nav-optional">Changelog</a>
+        <span class="nav-cta"><a href="https://github.com/ihsanBDA/nexusrust" rel="noopener">GitHub</a></span>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="wrap">
+      <div class="docs-layout">
+        <nav class="toc" aria-label="On this page">
+          <strong>On this page</strong>
+          <a href="#install">Install</a>
+          <a href="#omnibox">Omnibox commands</a>
+          <a href="#containers">Containers</a>
+          <a href="#limits">Resource limiter</a>
+          <a href="#blocking">Filtering &amp; HTTPS-only</a>
+          <a href="#downloads">Downloads</a>
+          <a href="#verify">Verify a release</a>
+          <a href="#files">Files &amp; profile</a>
+          <a href="#limits-known">Known limits</a>
+          <a href="#build">Build from source</a>
+        </nav>
+
+        <div>
+          <div class="page-head page-head-flush">
+            <h1>Documentation</h1>
+            <p class="lede">
+              NexusRust v0.1.0 is a working shell around the platform webview: tabs, split view,
+              omnibox, containers, filtering, HTTPS-only, history, bookmarks and encrypted-vault
+              storage. This page covers what exists now and names what does not.
+            </p>
+          </div>
+
+          <section class="doc-section" id="install">
+            <h2>Install</h2>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Platform</th><th>Package</th><th>Install</th></tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Windows 10/11</td>
+                    <td><code>NexusRust-&lt;ver&gt;-x86_64.msi</code></td>
+                    <td>Run the installer. The WebView2 runtime is required (present on current Windows, else install it from Microsoft).</td>
+                  </tr>
+                  <tr>
+                    <td>Windows portable</td>
+                    <td><code>NexusRust-&lt;ver&gt;-x86_64-portable.zip</code></td>
+                    <td>Extract anywhere, run <code>NexusRust.exe</code>. No registry writes.</td>
+                  </tr>
+                  <tr>
+                    <td>macOS 12+</td>
+                    <td><code>NexusRust-&lt;ver&gt;-universal.dmg</code></td>
+                    <td>Open the image, drag NexusRust to Applications. Universal binary: Apple Silicon and Intel.</td>
+                  </tr>
+                  <tr>
+                    <td>Linux (any distro)</td>
+                    <td><code>NexusRust-&lt;ver&gt;-x86_64.AppImage</code></td>
+                    <td><code>chmod +x</code> the file, then run it. Needs WebKitGTK 4.1 on the system.</td>
+                  </tr>
+                  <tr>
+                    <td>Debian / Ubuntu</td>
+                    <td><code>NexusRust-&lt;ver&gt;-amd64.deb</code></td>
+                    <td><code>sudo apt install ./NexusRust-&lt;ver&gt;-amd64.deb</code></td>
+                  </tr>
+                  <tr>
+                    <td>Fedora / openSUSE</td>
+                    <td><code>NexusRust-&lt;ver&gt;-x86_64.rpm</code></td>
+                    <td><code>sudo dnf install ./NexusRust-&lt;ver&gt;-x86_64.rpm</code></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="doc-section" id="omnibox">
+            <h2>Omnibox</h2>
+            <p>
+              One field does everything. Precedence is fixed and tested: <strong>command</strong>,
+              then <strong>calculator</strong>, then <strong>URL</strong>, then
+              <strong>search</strong>. A bare word that looks like a host becomes
+              <code>https://</code>; anything with a space is a search.
+            </p>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Type this</th><th>What happens</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>:settings</code></td><td>Open settings.</td></tr>
+                  <tr><td><code>:containers</code></td><td>Open the container list and pick a container for the current tab.</td></tr>
+                  <tr><td><code>:limits</code></td><td>Open the resource limiter panel.</td></tr>
+                  <tr><td><code>:downloads</code></td><td>Open the download list.</td></tr>
+                  <tr><td><code>:history</code></td><td>Search visit history.</td></tr>
+                  <tr><td><code>:bookmarks</code></td><td>Open the bookmark tree.</td></tr>
+                  <tr><td><code>:extensions</code></td><td>Open the plugin surface.</td></tr>
+                  <tr><td><code>:clear</code></td><td>Clear browsing data.</td></tr>
+                  <tr><td><code>12*3+4</code></td><td>Calculator result, shown before navigation.</td></tr>
+                  <tr><td><code>example.org</code></td><td>Navigates to <code>https://example.org</code>.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              An unknown command is an error, not a search. Commands are parsed before
+              anything else so a typo in <code>:settings</code> is visible immediately.
+            </p>
+          </section>
+
+          <section class="doc-section" id="containers">
+            <h2>Multi-account containers</h2>
+            <p>
+              A container is a named identity with its own storage partition, cookie jar and tab
+              colour. Open the switcher in the toolbar, choose a container, and the new tab belongs
+              to it — two accounts on the same site stay separate because the partitions never
+              match.
+            </p>
+            <pre><code>toolbar → container switcher → "Work"
+:containers            # same list from the omnibox
+:containers → New       # create one, pick a colour</code></pre>
+            <ul>
+              <li>Containers are stored as JSON next to the profile; the store is validated on load.</li>
+              <li>Tabs carry the container colour in the strip.</li>
+              <li>A private partition can never collide with a persistent one — enforced by a unit test on the partition key.</li>
+              <li>Third-party cookies are partitioned by top-level site by default (<code>total_cookie_protection</code>).</li>
+            </ul>
+          </section>
+
+          <section class="doc-section" id="limits">
+            <h2>Resource limiter</h2>
+            <p>
+              The limiter is configured in <code>[limits]</code>. Values are validated and rejected
+              outside their range instead of being silently clamped, and <code>nexus limits</code>
+              prints what the binary will use.
+            </p>
+            <pre><code>[limits]
+ram_mb = 2048        # soft RAM ceiling, 64..=262144
+cpu_threads = 4      # worker threads, 1..=256
+download_kbps = 0    # 0 = unlimited
+upload_kbps = 0      # 0 = unlimited</code></pre>
+            <div class="notice">
+              <strong>Status:</strong> the bandwidth token bucket, config validation and the
+              <code>:limits</code> surface are built. <strong>Runtime enforcement of the RAM and CPU
+              ceilings is not wired yet</strong> in v0.1.0, so a value in <code>[limits]</code> does
+              not yet throttle a page. The site and this page say so on purpose.
+            </div>
+          </section>
+
+          <section class="doc-section" id="blocking">
+            <h2>Filtering &amp; HTTPS-only</h2>
+            <p>
+              The filter engine (<code>adblock-rust</code>) matches inside the browser. On Linux,
+              WebKitGTK exposes no request-interception hook, so requests pass through a loopback
+              proxy that refuses a blocked host before opening an upstream socket. The status bar
+              shows the mode, the rule count and the block count:
+            </p>
+            <pre><code>proxy filter · 49 rules · 1 blocked</code></pre>
+            <h3>Add real filter lists</h3>
+            <p>
+              The starter list is deliberately small. Drop any EasyList-format <code>*.txt</code>
+              into the profile's <code>filters/</code> directory; every file is loaded next to the
+              starter list on the next start. Paths or URLs can also be listed in
+              <code>[privacy] filter_lists</code>.
+            </p>
+            <pre><code># Linux profile directory
+~/.local/share/nexus/filters/
+
+# override the profile directory
+NEXUS_DATA_DIR=/path/to/profile nexus</code></pre>
+            <h3>HTTPS-only</h3>
+            <p>
+              On by default (<code>[privacy] https_only = true</code>). A typed
+              <code>http://</code> URL is upgraded before the view sees it, the proxy answers plain
+              HTTP with a 307 to the HTTPS URL, and loopback addresses are exempt so local
+              development still works.
+            </p>
+            <p>
+              What proxy filtering cannot do: an HTTPS request arrives as a CONNECT tunnel, so only
+              the host is matched there. A rule that needs a URL path cannot fire over TLS, and
+              NexusRust does not MITM traffic to make it possible.
+            </p>
+          </section>
+
+          <section class="doc-section" id="downloads">
+            <h2>Downloads</h2>
+            <p>
+              Browser downloads are configured under <code>[downloads]</code>: destination
+              directory, parallel range connections and SHA-256 verification. The segmented
+              transfer loop is Phase 3 work; until it lands, a download goes through as a single
+              stream and the UI reports that.
+            </p>
+            <pre><code>[downloads]
+directory = "/home/you/Downloads"   # omitted = platform Downloads folder
+segments = 4                        # range connections per download
+verify_sha256 = true</code></pre>
+          </section>
+
+          <section class="doc-section" id="verify">
+            <h2>Verify a release</h2>
+            <p>
+              Every artefact on the <a href="/downloads.html">download page</a> shows its SHA-256,
+              and each version folder keeps a <code>SHA256SUMS</code> file. One command per platform:
+            </p>
+            <pre><code># Linux
+sha256sum NexusRust-0.1.0-x86_64.AppImage
+
+# macOS
+shasum -a 256 NexusRust-0.1.0-universal.dmg
+
+# Windows PowerShell
+Get-FileHash .\NexusRust-0.1.0-x86_64.msi -Algorithm SHA256</code></pre>
+            <p>
+              The manifest itself is <code>/releases/latest.json</code>. Desktop auto-updaters read
+              the same file: <code>version</code>, <code>files[].url</code>,
+              <code>files[].size</code> and <code>files[].sha256</code>.
+            </p>
+          </section>
+
+          <section class="doc-section" id="files">
+            <h2>Files &amp; profile</h2>
+            <p>
+              Everything local lives in one profile directory. On Linux that is
+              <code>~/.local/share/nexus</code>, or <code>$NEXUS_DATA_DIR</code> when set.
+            </p>
+            <div class="table-wrap">
+              <table class="table">
+                <thead><tr><th>File</th><th>Contents</th></tr></thead>
+                <tbody>
+                  <tr><td><code>session.redb</code></td><td>Open tabs and active tab; restored on start when <code>restore_session</code> is on.</td></tr>
+                  <tr><td><code>history.redb</code></td><td>Visit log, searchable from <code>:history</code>.</td></tr>
+                  <tr><td><code>bookmarks.redb</code></td><td>Bookmark tree with folders, tags and order.</td></tr>
+                  <tr><td><code>containers.json</code></td><td>Container names, colours and identities.</td></tr>
+                  <tr><td><code>vault.redb</code></td><td>Argon2id + XChaCha20-Poly1305 credential vault; every operation is refused while locked.</td></tr>
+                  <tr><td><code>filters/*.txt</code></td><td>Your filter lists, loaded next to the starter list.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <h3>CLI diagnostics</h3>
+            <pre><code>nexus doctor          # target, dependency checks, profile path
+nexus limits          # effective resource limits
+nexus config          # effective configuration
+nexus --no-window     # headless startup check, useful in CI</code></pre>
+          </section>
+
+          <section class="doc-section" id="limits-known">
+            <h2>Known limits in v0.1.0</h2>
+            <p>Stated here because a browser that hides its limits is not auditable.</p>
+            <ul>
+              <li><strong>Keyboard shortcuts need page focus released.</strong> While the webview has focus, <code>Ctrl+T</code>-style browser shortcuts do not fire; the toolbar buttons are the reliable path until the accelerator layer lands.</li>
+              <li><strong>Every shown tab keeps a web process.</strong> Idle RAM grows with the tab count; sleeping tabs are Phase 3, so the 150 MB idle gate is not met yet.</li>
+              <li><strong>Suspend means reload.</strong> Restoring a suspended tab re-parses the page — the same trade Chromium and Edge make for discarded tabs.</li>
+              <li><strong>Linux site isolation is not Chromium's.</strong> Container isolation is enforced by the browser partition, not by WebKitGTK's process model.</li>
+              <li><strong>No engine-level interception on Linux.</strong> HTTPS rules match host only, as described above.</li>
+            </ul>
+          </section>
+
+          <section class="doc-section" id="build">
+            <h2>Build from source</h2>
+            <pre><code># Linux build deps
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev
+
+git clone https://github.com/ihsanBDA/nexusrust
+cd nexusrust
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo run -p nexus-cli</code></pre>
+            <p>
+              A diagnostics-only binary without any GUI toolkit:
+              <code>cargo build -p nexus-cli --no-default-features</code>.
+            </p>
+          </section>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-grid">
+        <div class="footer-about">
+          <a class="brand brand-footer" href="/">
+            <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+              <rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="#0d1218" stroke="#2a3a4d"/>
+              <path d="M9 22V10l7 8.5V10M20 10v12h4" fill="none" stroke="#ff7a45" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            NexusRust
+          </a>
+          <p>A lean, private desktop browser built in Rust. Pre-release: v0.1.0.</p>
+        </div>
+        <div>
+          <h3>Product</h3>
+          <ul>
+            <li><a href="/#features">Features</a></li>
+            <li><a href="/#performance">Performance</a></li>
+            <li><a href="/downloads.html">Downloads</a></li>
+            <li><a href="/changelog.html">Changelog</a></li>
+          </ul>
+        </div>
+        <div>
+          <h3>Resources</h3>
+          <ul>
+            <li><a href="/docs.html">Documentation</a></li>
+            <li><a href="/docs.html#verify">Verify a download</a></li>
+            <li><a href="https://github.com/ihsanBDA/nexusrust/blob/main/ARCHITECTURE.md" rel="noopener">Architecture</a></li>
+            <li><a href="https://github.com/ihsanBDA/nexusrust" rel="noopener">Source code</a></li>
+          </ul>
+        </div>
+        <div>
+          <h3>Project</h3>
+          <ul>
+            <li><a href="https://github.com/ihsanBDA/nexusrust/issues" rel="noopener">Issues</a></li>
+            <li><a href="https://github.com/ihsanBDA/nexusrust/releases" rel="noopener">GitHub releases</a></li>
+            <li><a href="https://github.com/ihsanBDA/nexusrust/blob/main/LICENSE" rel="noopener">MPL-2.0 licence</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>© <span data-year>2026</span> NexusRust contributors · MPL-2.0</span>
+        <span>No cookies on this site. No analytics. Static HTML.</span>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="/assets/js/site.js"></script>
+</body>
+</html>

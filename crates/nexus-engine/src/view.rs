@@ -170,6 +170,9 @@ pub struct ViewSpec {
     /// HTTP proxy every request must pass through, for example the filtering
     /// proxy. `None` means direct.
     pub proxy: Option<Url>,
+    /// Scripts run in the page's world before any document script, used for
+    /// fingerprint patches. Order is preserved.
+    pub scripts: Vec<String>,
     /// Event sink.
     pub host: Arc<dyn WebViewHost>,
 }
@@ -187,6 +190,7 @@ impl std::fmt::Debug for ViewSpec {
             .field("zoom_percent", &self.zoom_percent)
             .field("force_dark", &self.force_dark)
             .field("proxy", &self.proxy)
+            .field("scripts", &self.scripts.len())
             .finish_non_exhaustive()
     }
 }
