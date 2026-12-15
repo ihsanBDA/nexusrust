@@ -2,10 +2,11 @@
 //! Network stack boundary: requests, filtering, proxying, rate limiting and
 //! downloads.
 //!
-//! Phase 0 defines the contracts and the pure policies that can be tested
-//! without a socket. Phase 2 implements them over `hyper`/`rustls` and
-//! `adblock-rust`.
+//! Phase 0 defined the contracts and the pure policies that can be tested
+//! without a socket. Phase 2 implements them: `adblock-rust` behind
+//! [`FilterEngine`], the transport and the filtering proxy.
 
+pub mod adblock;
 pub mod download;
 pub mod error;
 pub mod filter;
@@ -16,6 +17,7 @@ pub mod proxy;
 pub mod rate;
 pub mod request;
 
+pub use adblock::AdblockFilter;
 pub use download::{DownloadManager, DownloadProgress, DownloadSpec, DownloadState};
 pub use error::NetError;
 pub use filter::{FilterEngine, FilterStats, FilterVerdict};
