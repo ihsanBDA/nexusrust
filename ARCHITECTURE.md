@@ -274,6 +274,21 @@ Measured on 2026-12-16, release build:
 | --- | --- | --- | --- |
 | Linux, Xvfb, software Vulkan (llvmpipe) | 650 ms | 226 MB | 243 MB WebKit web + 62 MB network |
 | macOS arm64, WKWebView | not measured (needs a display) | 61 MB | out-of-process, not attributable from `ps` |
+| Windows 11, WebView2 | not measured (no interactive session) | n/a | n/a |
+
+Windows status: `cargo build --release` green (9m48s cold, VS 18 Build Tools,
+rust 1.100.1), `cargo test --workspace` green with the same 199 assertions as
+Linux, `nexus --no-window` reports `filters: 1 lists, 49 rules`, and `doctor`
+reports `target: x86_64-windows`, `engine: WebView2`. The window does **not**
+open over SSH: the session has no interactive desktop, so wgpu fails with
+`In Surface::configure: Invalid surface`. Setting `WGPU_ADAPTER_NAME` to the WARP
+adapter does not change it, which is what a missing desktop looks like rather
+than a missing GPU. GUI on Windows therefore stays unverified until it is run in
+a logged-in session; the headless surface is verified.
+
+Gotcha worth writing down: `tar -x` restores original mtimes, so a source sync
+followed by `cargo build` quietly reuses stale artefacts. Touch the tree after
+extracting, or `cargo clean -p <crate>`.
 
 The honest conclusion: on this VM the two headline gates are **not met**. Cold
 start is 650 ms against a 500 ms gate and the Linux process tree is ~519 MB
