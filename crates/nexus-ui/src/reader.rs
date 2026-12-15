@@ -75,6 +75,16 @@ pub fn reader_script(css: &str) -> String {
   }}
   const title = document.querySelector('h1')?.innerText || document.title;
   const byline = document.querySelector('[rel=author], .byline, .author')?.innerText || '';
+  // The chosen container usually already holds the heading and byline; drop the
+  // copies so the reader does not print them twice.
+  for (const heading of clone.querySelectorAll('h1')) {{
+    if (heading.innerText.trim() === title.trim()) heading.remove();
+  }}
+  if (byline) {{
+    for (const line of clone.querySelectorAll('[rel=author], .byline, .author')) {{
+      if (line.innerText.trim() === byline.trim()) line.remove();
+    }}
+  }}
   const wrapper = document.createElement('div');
   wrapper.id = '{READER_ROOT_ID}';
   const heading = document.createElement('h1');
@@ -198,6 +208,7 @@ mod tests {
         assert!(script.contains("#14171a"));
         assert!(!script.contains("</style>"));
         assert!(script.contains("querySelectorAll('script, style"));
+        assert!(script.contains("heading.remove()"));
     }
 
     #[test]
