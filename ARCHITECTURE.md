@@ -267,6 +267,11 @@ A regression over a gate blocks a release; it does not "pass with a note".
 - **Cold start on Linux** includes GTK/WebKit initialisation. If the first
   measurement exceeds 500 ms, the fix is a lazy webview (create the engine after
   the chrome paints) rather than relaxing the gate.
+- **BSD socket inheritance.** macOS inherits `O_NONBLOCK` from a non-blocking
+  listener, so every accepted connection is non-blocking unless it is reset.
+  That silently broke the filtering proxy on macOS while every Linux test
+  passed. Any future socket code must set the mode explicitly on accept, and the
+  macOS test run is not optional.
 - **`wry` API churn.** `wry`, `winit`, `egui` and `wgpu` move; versions are
   pinned in `Cargo.toml` and upgraded deliberately, one crate at a time, with
   the Phase 1 acceptance suite re-run.

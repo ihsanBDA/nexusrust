@@ -330,6 +330,10 @@ impl Browser {
             return;
         };
         let Some(url) = entry.url.clone() else { return };
+        // A new tab page is not a visit: only real pages belong in history.
+        if !is_recordable(&url) {
+            return;
+        }
         let visit = NewVisit {
             url,
             title: entry.title.clone(),
@@ -1792,6 +1796,11 @@ fn pump_toolkit() -> bool {
     false
 }
 
+/// Pages worth a history row: HTTP and HTTPS only.
+fn is_recordable(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && url.host_str().is_some()
+}
+
 fn pane_id(tab: TabId) -> egui::Id {
     egui::Id::unique(("nexus-pane", tab.get()))
 }
@@ -1818,4 +1827,19 @@ fn now_ms() -> u64 {
         .map_or(0, |elapsed| {
             u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_real_pages_are_recorded() {
+        for raw in ["https://example.com/", "http://example.com/a"] {
+            assert!(is_recordable(&Url::parse(raw).expect("url")), "{raw}");
+        }
+        for raw in ["about:blank", "data:text/plain,hi", "file:///tmp/a"] {
+            assert!(!is_recordable(&Url::parse(raw).expect("url")), "{raw}");
+        }
+    }
 }
