@@ -24,10 +24,11 @@ pub use download::{DownloadManager, DownloadProgress, DownloadSpec, DownloadStat
 pub use error::NetError;
 pub use filter::{FilterEngine, FilterStats, FilterVerdict};
 pub use http::{HttpClient, HttpRequest, HttpResponse, NetFuture};
+pub use https::is_loopback_host;
 pub use https::{HttpsDecision, HttpsOnly};
 pub use lists::{STARTER_LIST, STARTER_LIST_NAME, load_dir, load_starter};
 pub use lite::{LiteModePolicy, LiteVerdict};
 pub use proxy::{ProxyRouter, ProxyScope};
-pub use proxy_server::FilteringProxy;
+pub use proxy_server::{FilteringProxy, ProxyOptions};
 pub use rate::{BandwidthLimit, RateLimiter, TokenBucket};
 pub use request::{RequestMeta, Verdict};

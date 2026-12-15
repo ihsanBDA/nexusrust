@@ -34,6 +34,31 @@ impl HttpsOnly {
     }
 }
 
+impl HttpsOnly {
+    /// Decision for a user navigation or a page load.
+    ///
+    /// Loopback hosts stay on plain HTTP: a local development server usually
+    /// has no TLS, and upgrading it would break the page instead of protecting
+    /// it. Everything else follows [`HttpsOnly::decide`].
+    #[must_use]
+    pub fn decide_navigation(&self, url: &Url) -> HttpsDecision {
+        let loopback = url.host_str().is_some_and(is_loopback_host);
+        if loopback && url.scheme() == "http" {
+            return HttpsDecision::Allow;
+        }
+        self.decide(url)
+    }
+}
+
+/// Whether a host is the local machine.
+#[must_use]
+pub fn is_loopback_host(host: &str) -> bool {
+    matches!(
+        host,
+        "localhost" | "127.0.0.1" | "[::1]" | "::1" | "0.0.0.0"
+    ) || host.ends_with(".localhost")
+}
+
 fn upgrade(url: &Url) -> Option<Url> {
     let mut upgraded = url.clone();
     let scheme = match url.scheme() {
@@ -87,6 +112,31 @@ mod tests {
         assert_eq!(
             HttpsOnly.decide(&url("ws://example.com/socket")),
             HttpsDecision::Upgrade(url("wss://example.com/socket"))
+        );
+    }
+
+    #[test]
+    fn navigation_keeps_loopback_on_plain_http() {
+        for raw in [
+            "http://127.0.0.1:18080/page",
+            "http://localhost:3000/",
+            "http://[::1]:8080/",
+            "http://dev.localhost/",
+        ] {
+            assert_eq!(
+                HttpsOnly.decide_navigation(&url(raw)),
+                HttpsDecision::Allow,
+                "{raw}"
+            );
+        }
+        // A lookalike is not loopback.
+        assert_eq!(
+            HttpsOnly.decide_navigation(&url("http://notlocalhost.test/")),
+            HttpsDecision::Upgrade(url("https://notlocalhost.test/"))
+        );
+        assert_eq!(
+            HttpsOnly.decide_navigation(&url("http://127.0.0.2/")),
+            HttpsDecision::Upgrade(url("https://127.0.0.2/"))
         );
     }
 

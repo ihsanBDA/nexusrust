@@ -31,6 +31,7 @@ use url::Url;
 
 use crate::error::NetError;
 use crate::filter::{FilterEngine, FilterVerdict};
+use crate::https::{HttpsDecision, HttpsOnly, is_loopback_host};
 use crate::request::RequestMeta;
 
 /// Largest request head the proxy accepts. A page cannot make us buffer more.
@@ -39,6 +40,13 @@ const MAX_HEAD: usize = 64 * 1024;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often the accept loop checks whether it should stop.
 const ACCEPT_POLL: Duration = Duration::from_millis(20);
+
+/// How the proxy treats requests besides filtering them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProxyOptions {
+    /// Upgrade plain HTTP to HTTPS, as the HTTPS-only setting requires.
+    pub https_only: bool,
+}
 
 /// A filtering proxy listening on loopback.
 ///
@@ -51,8 +59,16 @@ pub struct FilteringProxy {
 }
 
 impl FilteringProxy {
-    /// Binds on `127.0.0.1:0` and starts serving.
+    /// Binds on `127.0.0.1:0` and starts serving with default options.
     pub fn start(filter: Arc<dyn FilterEngine>) -> Result<Self, NetError> {
+        Self::start_with(filter, ProxyOptions::default())
+    }
+
+    /// Binds on `127.0.0.1:0` and starts serving.
+    pub fn start_with(
+        filter: Arc<dyn FilterEngine>,
+        options: ProxyOptions,
+    ) -> Result<Self, NetError> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .map_err(|err| NetError::Io(format!("cannot bind the filtering proxy: {err}")))?;
         let addr = listener
@@ -68,7 +84,7 @@ impl FilteringProxy {
         let loop_blocked = Arc::clone(&blocked);
         std::thread::Builder::new()
             .name("nexus-filter-proxy".to_owned())
-            .spawn(move || accept_loop(&listener, &loop_flag, filter, &loop_blocked))
+            .spawn(move || accept_loop(&listener, &loop_flag, filter, options, &loop_blocked))
             .map_err(|err| NetError::Io(format!("cannot start the proxy thread: {err}")))?;
 
         Ok(Self {
@@ -116,6 +132,7 @@ fn accept_loop(
     listener: &TcpListener,
     running: &AtomicBool,
     filter: Arc<dyn FilterEngine>,
+    options: ProxyOptions,
     blocked: &Arc<AtomicU64>,
 ) {
     while running.load(Ordering::Relaxed) {
@@ -127,7 +144,7 @@ fn accept_loop(
                 // failed spawn costs one request, not the browser.
                 let _ = std::thread::Builder::new()
                     .name("nexus-filter-conn".to_owned())
-                    .spawn(move || serve(stream, filter.as_ref(), &blocked));
+                    .spawn(move || serve(stream, filter.as_ref(), options, &blocked));
             }
             Err(err) if err.kind() == ErrorKind::WouldBlock => std::thread::sleep(ACCEPT_POLL),
             // The listener is still open; a single failed accept must not stop
@@ -137,7 +154,12 @@ fn accept_loop(
     }
 }
 
-fn serve(mut client: TcpStream, filter: &dyn FilterEngine, blocked: &AtomicU64) {
+fn serve(
+    mut client: TcpStream,
+    filter: &dyn FilterEngine,
+    options: ProxyOptions,
+    blocked: &AtomicU64,
+) {
     let Some(head) = read_head(&mut client) else {
         return;
     };
@@ -157,7 +179,7 @@ fn serve(mut client: TcpStream, filter: &dyn FilterEngine, blocked: &AtomicU64) 
                 || method.starts_with("PATCH")
                 || method.starts_with("OPTIONS") =>
         {
-            forward(client, &request, filter, blocked);
+            forward(client, &request, filter, options, blocked);
         }
         _ => respond(&mut client, 400, "Bad Request", "unsupported proxy method"),
     }
@@ -262,7 +284,13 @@ fn tunnel(client: TcpStream, request: &Head, filter: &dyn FilterEngine, blocked:
     pipe(client, upstream);
 }
 
-fn forward(mut client: TcpStream, request: &Head, filter: &dyn FilterEngine, blocked: &AtomicU64) {
+fn forward(
+    mut client: TcpStream,
+    request: &Head,
+    filter: &dyn FilterEngine,
+    options: ProxyOptions,
+    blocked: &AtomicU64,
+) {
     let Ok(url) = Url::parse(&request.target) else {
         respond(
             &mut client,
@@ -276,6 +304,23 @@ fn forward(mut client: TcpStream, request: &Head, filter: &dyn FilterEngine, blo
         respond(&mut client, 400, "Bad Request", "URL has no host");
         return;
     };
+    // HTTPS-only runs before filtering: an upgrade is a different request, and
+    // blocking it would be wrong when the HTTPS form is allowed.
+    if options.https_only && !is_loopback_host(&host) {
+        match HttpsOnly.decide(&url) {
+            HttpsDecision::Upgrade(upgraded) => {
+                respond_redirect(&mut client, upgraded.as_str());
+                return;
+            }
+            HttpsDecision::Block(_) => {
+                blocked.fetch_add(1, Ordering::Relaxed);
+                respond(&mut client, 403, "Forbidden", "scheme refused (HTTPS-only)");
+                return;
+            }
+            HttpsDecision::Allow => {}
+        }
+    }
+
     let final_url = {
         let mut meta = RequestMeta::document(url.clone());
         meta.method = request.method.clone();
@@ -387,6 +432,30 @@ fn read_head(stream: &mut TcpStream) -> Option<String> {
             return None;
         }
     }
+}
+
+/// Answers with a permanent redirect, which is how a proxy upgrades a plain
+/// HTTP request without breaking the page's own links.
+fn respond_redirect(stream: &mut TcpStream, location: &str) {
+    let body = format!("NexusRust: upgraded to {location}\n");
+    let response = format!(
+        "HTTP/1.1 307 Temporary Redirect\r\n\
+         Location: {location}\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
+    let _ = stream.shutdown(std::net::Shutdown::Both);
+}
+
+/// Loopback hosts never get upgraded: a local development server usually has no
+/// TLS at all, and upgrading it would break the page instead of protecting it.
+#[must_use]
+pub fn is_loopback(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1") || host.ends_with(".localhost")
 }
 
 fn respond(stream: &mut TcpStream, status: u16, reason: &str, message: &str) {
@@ -560,6 +629,35 @@ mod tests {
         let read = stream.read(&mut echo_back).expect("read echo");
         assert_eq!(&echo_back[..read], b"ping");
         assert_eq!(proxy.blocked(), 0);
+    }
+
+    #[test]
+    fn https_only_upgrades_a_plain_request() {
+        let proxy = FilteringProxy::start_with(blocker(&[]), ProxyOptions { https_only: true })
+            .expect("proxy");
+        let response = request(
+            proxy.addr(),
+            "GET http://example.com/page HTTP/1.1\r\nHost: example.com\r\n\r\n",
+        );
+        assert!(response.starts_with("HTTP/1.1 307"), "got: {response}");
+        assert!(
+            response.contains("Location: https://example.com/page"),
+            "got: {response}"
+        );
+        assert_eq!(proxy.blocked(), 0);
+    }
+
+    #[test]
+    fn https_only_leaves_loopback_alone() {
+        let origin = origin("local stays local");
+        let proxy = FilteringProxy::start_with(blocker(&[]), ProxyOptions { https_only: true })
+            .expect("proxy");
+        let response = request(
+            proxy.addr(),
+            &format!("GET http://{origin}/page HTTP/1.1\r\nHost: {origin}\r\n\r\n"),
+        );
+        assert!(response.starts_with("HTTP/1.1 200"), "got: {response}");
+        assert!(response.ends_with("local stays local"));
     }
 
     #[test]

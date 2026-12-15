@@ -22,7 +22,10 @@ use nexus_engine::{
     EngineError, FindOptions, LoadEvent, ViewBounds, ViewSpec, WebViewBackend, WebViewFactory,
     WryFactory,
 };
-use nexus_net::{AdblockFilter, FilterEngine, FilteringProxy, load_dir, load_starter};
+use nexus_net::{
+    AdblockFilter, FilterEngine, FilteringProxy, HttpsDecision, HttpsOnly, ProxyOptions, load_dir,
+    load_starter,
+};
 use nexus_privacy::partition_key;
 use nexus_storage::{RedbSessionStore, Session, SessionStore, SessionTab};
 use nexus_ui::{
@@ -138,7 +141,12 @@ impl Browser {
         }
         let filter = Arc::new(adblock);
         let (proxy, proxy_url, proxy_problem) = if config.privacy.adblock {
-            match FilteringProxy::start(Arc::clone(&filter) as Arc<dyn FilterEngine>) {
+            match FilteringProxy::start_with(
+                Arc::clone(&filter) as Arc<dyn FilterEngine>,
+                ProxyOptions {
+                    https_only: config.privacy.https_only,
+                },
+            ) {
                 Ok(proxy) => match Url::parse(&proxy.url()) {
                     Ok(url) => (Some(proxy), Some(url), None),
                     Err(err) => (None, None, Some(err.to_string())),
@@ -347,6 +355,20 @@ impl Browser {
     }
 
     fn go(&mut self, tab: TabId, url: Url) {
+        // HTTPS-only, before the view sees the URL: the proxy would otherwise
+        // bounce the page through a redirect on every plain HTTP load.
+        let url = if self.config.privacy.https_only {
+            match HttpsOnly.decide_navigation(&url) {
+                HttpsDecision::Upgrade(upgraded) => upgraded,
+                HttpsDecision::Block(reason) => {
+                    self.status = format!("{url} refused: {reason:?} (HTTPS-only)");
+                    return;
+                }
+                HttpsDecision::Allow => url,
+            }
+        } else {
+            url
+        };
         if let Err(err) = self.ensure_view(tab) {
             self.status = err.to_string();
             return;
