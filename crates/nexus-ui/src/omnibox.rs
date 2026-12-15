@@ -25,6 +25,12 @@ pub enum OmniboxCommand {
     Bookmarks,
     /// `:vault` - the password vault
     Vault,
+    /// `:reader` - reader mode for the active page
+    Reader,
+    /// `:pip` - move the page video to a floating window
+    Pip,
+    /// `:lite` - toggle text-only mode
+    Lite,
     /// `:extensions`
     Extensions,
     /// `:clear` - clear browsing data
@@ -43,6 +49,9 @@ impl OmniboxCommand {
             "history" => Some(Self::History),
             "bookmarks" => Some(Self::Bookmarks),
             "vault" => Some(Self::Vault),
+            "reader" => Some(Self::Reader),
+            "pip" => Some(Self::Pip),
+            "lite" => Some(Self::Lite),
             "extensions" => Some(Self::Extensions),
             "clear" => Some(Self::ClearData),
             _ => None,

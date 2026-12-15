@@ -10,6 +10,7 @@ pub mod error;
 pub mod layout;
 pub mod omnibox;
 pub mod pip;
+pub mod reader;
 pub mod sidebar;
 
 pub use action::{ActionSink, ShellAction};
@@ -19,4 +20,7 @@ pub use omnibox::{
     OmniboxCommand, OmniboxInput, Suggestion, SuggestionKind, parse_omnibox, rank_suggestions,
 };
 pub use pip::PipState;
+pub use reader::{
+    READER_ROOT_ID, clamp_rate, lite_mode_css, pip_script, place_pip, reader_css, reader_script,
+};
 pub use sidebar::SidebarPanel;

@@ -8,6 +8,7 @@
 
 pub mod adblock;
 pub mod download;
+pub mod download_manager;
 pub mod error;
 pub mod filter;
 pub mod http;
@@ -22,6 +23,7 @@ pub mod request;
 
 pub use adblock::AdblockFilter;
 pub use download::{DownloadManager, DownloadProgress, DownloadSpec, DownloadState};
+pub use download_manager::HttpDownloads;
 pub use error::NetError;
 pub use filter::{FilterEngine, FilterStats, FilterVerdict};
 pub use http::{HttpClient, HttpRequest, HttpResponse, NetFuture};

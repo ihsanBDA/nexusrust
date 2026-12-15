@@ -23,8 +23,8 @@ use nexus_engine::{
     WryFactory,
 };
 use nexus_net::{
-    AdblockFilter, FilterEngine, FilteringProxy, HttpsDecision, HttpsOnly, ProxyOptions, load_dir,
-    load_starter,
+    AdblockFilter, DownloadManager, DownloadSpec, DownloadState, FilterEngine, FilteringProxy,
+    HttpDownloads, HttpsDecision, HttpsOnly, HyperClient, ProxyOptions, load_dir, load_starter,
 };
 use nexus_privacy::{
     Container, ContainerStore, DefaultFingerprintPolicy, FingerprintPolicy, partition_key,
@@ -132,6 +132,9 @@ struct Browser {
     vault_username: String,
     vault_password: String,
     vault_save_open: bool,
+    downloads: Arc<HttpDownloads>,
+    download_dir: PathBuf,
+    downloads_open: bool,
     /// The container switcher is a panel, toggled by the toolbar.
     containers_open: bool,
     /// Last time the sleeper looked for idle tabs.
@@ -157,6 +160,15 @@ impl Browser {
         let history = RedbHistoryStore::open(data_dir.join("history.redb"))?;
         let bookmarks = RedbBookmarkStore::open(data_dir.join("bookmarks.redb"))?;
         let vault = EncryptedVault::in_profile(data_dir);
+        let download_client = Arc::new(
+            HyperClient::new().map_err(|err| format!("cannot start the HTTP client: {err}"))?,
+        );
+        let downloads = Arc::new(HttpDownloads::new(download_client));
+        let download_dir = config
+            .downloads
+            .directory
+            .clone()
+            .unwrap_or_else(|| data_dir.join("Downloads"));
         let tabs = TabManager::new(config.tabs.max_tabs)?;
 
         // Filtering: the starter list, then whatever lists the user dropped in
@@ -238,6 +250,9 @@ impl Browser {
             vault_username: String::new(),
             vault_password: String::new(),
             vault_save_open: false,
+            downloads,
+            download_dir,
+            downloads_open: false,
             status: String::new(),
         };
         if let Some(problem) = container_problem {
@@ -574,6 +589,155 @@ impl Browser {
         }
     }
 
+    // ---------------------------------------------------- reader and video
+
+    /// Reader mode for the active page: a second run restores the page.
+    fn toggle_reader(&mut self, tab: TabId) {
+        let css = nexus_ui::reader_css(
+            self.config.appearance.force_dark,
+            false,
+            self.reader_columns(),
+        );
+        let script = nexus_ui::reader_script(&css);
+        let mut result = Ok(());
+        self.with_view(Some(tab), |view| {
+            result = view.eval(&script);
+        });
+        match result {
+            Ok(()) => self.status = "reader mode toggled".to_owned(),
+            Err(err) => self.status = err.to_string(),
+        }
+    }
+
+    fn reader_columns(&self) -> u32 {
+        // Roughly 90 characters at 20 px; matches the reader stylesheet.
+        720
+    }
+
+    /// Moves the page's video into the platform picture-in-picture window.
+    fn toggle_pip(&mut self, tab: TabId) {
+        let script = nexus_ui::pip_script();
+        let mut result = Ok(());
+        self.with_view(Some(tab), |view| {
+            result = view.eval(&script);
+        });
+        match result {
+            Ok(()) => {
+                self.status = "picture-in-picture requested; the platform decides".to_owned();
+            }
+            Err(err) => self.status = err.to_string(),
+        }
+    }
+
+    /// Toggles text-only mode for views created from now on.
+    fn toggle_lite(&mut self) {
+        self.config.lite_mode.enabled = !self.config.lite_mode.enabled;
+        self.config.lite_mode.text_only = self.config.lite_mode.enabled;
+        let css = nexus_ui::lite_mode_css();
+        let enabled = self.config.lite_mode.enabled;
+        let mut failed = None;
+        for (tab, view) in &mut self.views {
+            let _ = tab;
+            let result = if enabled {
+                view.inject_css(&css)
+            } else {
+                // Removing injected CSS is not something the platform exposes;
+                // a reload is the honest way back to the styled page.
+                view.reload(false)
+            };
+            if let Err(err) = result {
+                failed = Some(err);
+            }
+        }
+        if let Some(err) = failed {
+            self.status = err.to_string();
+        } else {
+            self.status = format!("lite mode: {}", if enabled { "on" } else { "off" });
+        }
+    }
+
+    // ----------------------------------------------------------- downloads
+
+    /// Queues a download for the URL the page offered, named after the path.
+    fn start_download(&mut self, tab: TabId, url: Url) {
+        let file_name = url
+            .path_segments()
+            .and_then(|mut segments| segments.next_back())
+            .filter(|name| !name.is_empty())
+            .map_or_else(|| "download.bin".to_owned(), str::to_owned);
+        let destination = self.download_dir.join(file_name);
+        let referrer = self.tabs.get(tab).and_then(|entry| entry.url.clone());
+        let limit_bps = match self.config.limits.download_kbps {
+            0 => None,
+            kbps => Some(u64::from(kbps) * 1024),
+        };
+        let spec = DownloadSpec {
+            url: url.clone(),
+            destination,
+            segments: self.config.downloads.segments,
+            expected_sha256: None,
+            referrer,
+            limit_bps,
+        };
+        match self.downloads.enqueue(spec) {
+            Ok(id) => {
+                self.status = format!("downloading {url} ({id})");
+                self.downloads_open = true;
+            }
+            Err(err) => self.status = err.to_string(),
+        }
+    }
+
+    fn downloads_panel(&mut self, ui: &mut egui::Ui) {
+        let rows = self.downloads.list();
+        let mut action: Option<(DownloadIdAction, nexus_core::DownloadId)> = None;
+        ui.horizontal(|ui| {
+            ui.label(format!("Downloads · {}", rows.len()));
+            if ui.button("Close").clicked() {
+                self.downloads_open = false;
+            }
+        });
+        egui::ScrollArea::vertical()
+            .max_height(160.0)
+            .id_salt("nexus-downloads")
+            .show(ui, |ui| {
+                for row in &rows {
+                    ui.horizontal(|ui| {
+                        let total = row.total.map_or_else(
+                            || format!("{} KiB", row.downloaded / 1024),
+                            |total| format!("{}/{} KiB", row.downloaded / 1024, total / 1024),
+                        );
+                        ui.label(format!("{:?} · {total} · {}/s", row.state, row.speed_bps));
+                        let toggle = match row.state {
+                            DownloadState::Running | DownloadState::Queued => {
+                                Some(("Pause", DownloadIdAction::Pause))
+                            }
+                            DownloadState::Paused => Some(("Resume", DownloadIdAction::Resume)),
+                            _ => None,
+                        };
+                        if let Some((label, what)) = toggle
+                            && ui.small_button(label).clicked()
+                        {
+                            action = Some((what, row.id));
+                        }
+                        if ui.small_button("Cancel").clicked() {
+                            action = Some((DownloadIdAction::Cancel, row.id));
+                        }
+                    });
+                }
+            });
+        if let Some((what, id)) = action {
+            let result = match what {
+                DownloadIdAction::Pause => self.downloads.pause(id),
+                DownloadIdAction::Resume => self.downloads.resume(id),
+                DownloadIdAction::Cancel => self.downloads.cancel(id),
+            };
+            if let Err(err) = result {
+                self.status = err.to_string();
+            }
+        }
+    }
+
     fn open_vault(&mut self) {
         self.vault_open = true;
         self.refresh_vault();
@@ -833,7 +997,15 @@ impl Browser {
             return;
         }
         self.last_sleep_check_ms = now;
-        let idle = std::time::Duration::from_secs(u64::from(config.idle_minutes) * 60);
+        // Under memory pressure the idle timer is ignored: the oldest
+        // background tabs go first, and the ceiling is enforced rather than
+        // hoped for.
+        let pressure = memory_pressure_mb().is_some_and(|rss| rss > self.config.limits.ram_mb);
+        let idle = if pressure {
+            std::time::Duration::from_secs(1)
+        } else {
+            std::time::Duration::from_secs(u64::from(config.idle_minutes) * 60)
+        };
         let candidates = self
             .tabs
             .suspend_candidates(now, idle, config.suspend_pinned);
@@ -889,6 +1061,13 @@ impl Browser {
         };
         let view = self.factory.create(spec)?;
         self.views.insert(tab, view);
+        if self.config.lite_mode.enabled
+            && self.config.lite_mode.text_only
+            && let Some(view) = self.views.get_mut(&tab)
+            && let Err(err) = view.inject_css(&nexus_ui::lite_mode_css())
+        {
+            self.status = err.to_string();
+        }
         if entry.state == TabState::Suspended
             && let Err(err) = self.tabs.mark_resumed(tab, now_ms())
         {
@@ -914,6 +1093,20 @@ impl Browser {
             Ok(OmniboxInput::Command(OmniboxCommand::History)) => self.open_history(),
             Ok(OmniboxInput::Command(OmniboxCommand::Bookmarks)) => self.open_bookmarks(),
             Ok(OmniboxInput::Command(OmniboxCommand::Vault)) => self.open_vault(),
+            Ok(OmniboxInput::Command(OmniboxCommand::Downloads)) => {
+                self.downloads_open = true;
+            }
+            Ok(OmniboxInput::Command(OmniboxCommand::Reader)) => {
+                if let Some(tab) = self.tabs.active() {
+                    self.toggle_reader(tab);
+                }
+            }
+            Ok(OmniboxInput::Command(OmniboxCommand::Pip)) => {
+                if let Some(tab) = self.tabs.active() {
+                    self.toggle_pip(tab);
+                }
+            }
+            Ok(OmniboxInput::Command(OmniboxCommand::Lite)) => self.toggle_lite(),
             Ok(OmniboxInput::Command(command)) => {
                 self.status = format!(":{command:?} arrives in a later phase");
             }
@@ -988,9 +1181,7 @@ impl Browser {
                         Err(err) => self.status = err.to_string(),
                     }
                 }
-                HostEvent::Download { tab, url } => {
-                    self.status = format!("download from {url} (tab {tab}) arrives in Phase 3");
-                }
+                HostEvent::Download { tab, url } => self.start_download(tab, url),
                 HostEvent::FindResult { matches, .. } => self.find_matches = Some(matches),
             }
         }
@@ -1490,6 +1681,10 @@ impl Browser {
             ("settings", "Browser settings"),
             ("downloads", "Downloads"),
             ("bookmarks", "Bookmarks"),
+            ("reader", "Reader mode"),
+            ("pip", "Picture-in-picture"),
+            ("vault", "Password vault"),
+            ("lite", "Text-only mode"),
         ] {
             candidates.push(Suggestion::new(
                 SuggestionKind::Command,
@@ -1710,6 +1905,9 @@ impl eframe::App for Browser {
         if self.vault_open {
             egui::Panel::top("nexus-vault").show(ui, |ui| self.vault_panel(ui));
         }
+        if self.downloads_open {
+            egui::Panel::top("nexus-downloads").show(ui, |ui| self.downloads_panel(ui));
+        }
         if !self.suggestions.is_empty() {
             egui::Panel::top("nexus-suggestions")
                 .show(ui, |ui| self.suggestion_panel(ui, &mut actions));
@@ -1830,6 +2028,14 @@ fn pump_toolkit() -> bool {
     false
 }
 
+/// Which download action a button asked for.
+#[derive(Debug, Clone, Copy)]
+enum DownloadIdAction {
+    Pause,
+    Resume,
+    Cancel,
+}
+
 /// Origin of a page: scheme, host and port, nothing else. A credential saved for
 /// a path is still a credential for its origin.
 fn origin_of(url: &Url) -> Option<Url> {
@@ -1895,6 +2101,37 @@ fn js_quote(value: &str) -> String {
     }
     escaped.push('"');
     escaped
+}
+
+/// Resident set size of this process, in MiB.
+///
+/// Linux reads `/proc`, macOS asks `ps`. Windows has no cheap std-only path, so
+/// it reports `None` and the governor simply does not fire there; the tab timer
+/// still applies.
+fn memory_pressure_mb() -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let line = status.lines().find(|line| line.starts_with("VmRSS:"))?;
+        let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+        Some(u32::try_from(kib / 1024).unwrap_or(u32::MAX))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let output = std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+            .output()
+            .ok()?;
+        let kib: u64 = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .ok()?;
+        Some(u32::try_from(kib / 1024).unwrap_or(u32::MAX))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        None
+    }
 }
 
 /// Pages worth a history row: HTTP and HTTPS only.
