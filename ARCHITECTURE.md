@@ -184,9 +184,15 @@ shell. Verified on Linux: a page carrying a `doubleclick.net` image loads
 through the proxy, the image request is refused before any upstream connection,
 and the status bar reports `proxy filter · 49 rules · 1 blocked`. Lists in
 `<profile>/filters/*.txt` are loaded next to the starter list, so EasyList drops
-in unchanged. Still missing from this phase: engine-level interception on
-Windows/macOS, containers in the UI, history/bookmark/vault storage, and the
-`https_only` and fingerprint-protection wiring.
+in unchanged. Also built: HTTPS-only (a 307 upgrade in the proxy, an upgrade before the view
+sees a typed URL, loopback exempt) and multi-account containers with a
+JSON-backed store, a container switcher in the toolbar, container-coloured tab
+labels and one partition per container. Verified by hand: a page sets
+`marker=default` in the default container, and the same page in a second
+container reads an empty cookie jar.
+
+Still missing from this phase: engine-level interception on Windows/macOS,
+history/bookmark/vault storage, and fingerprint-protection wiring.
 
 What proxy-level filtering can and cannot do is stated where it matters: HTTPS
 requests arrive as a CONNECT tunnel, so only the host is matched there. A rule

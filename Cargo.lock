@@ -2297,6 +2297,7 @@ name = "nexus-storage"
 version = "0.1.0"
 dependencies = [
  "nexus-core",
+ "nexus-privacy",
  "redb",
  "serde",
  "serde_json",

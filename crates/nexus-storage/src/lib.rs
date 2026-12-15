@@ -6,6 +6,7 @@
 //! (history, bookmarks, sessions) and `argon2` + `chacha20poly1305` (vault).
 
 pub mod bookmark;
+pub mod containers;
 pub mod error;
 pub mod history;
 pub mod redb_store;
@@ -14,6 +15,7 @@ pub mod session;
 pub mod vault;
 
 pub use bookmark::{Bookmark, BookmarkKind, BookmarkStore, NewBookmark};
+pub use containers::JsonContainerStore;
 pub use error::StorageError;
 pub use history::{HistoryQuery, HistoryStore, NewVisit, Visit};
 pub use redb_store::RedbSessionStore;

@@ -20,4 +20,8 @@ pub enum PrivacyError {
     /// A policy could not be applied.
     #[error("policy error: {0}")]
     Policy(String),
+    /// The container store failed. Carried as text so this crate does not
+    /// depend on the storage crate.
+    #[error("container storage: {0}")]
+    Storage(String),
 }

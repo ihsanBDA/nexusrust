@@ -15,6 +15,10 @@ and the remaining features arrive phase by phase; see
 - Window: tab strip (horizontal or vertical), omnibox with suggestions,
   back/forward/reload/stop, find-in-page, force dark, two-pane split view,
   session restore.
+- Network: `adblock-rust` filter engine, loopback filtering proxy (WebKitGTK has
+  no request hook), HTTPS-only, starter list plus `<profile>/filters/*.txt`.
+- Privacy: multi-account containers, one storage partition each; the toolbar
+  switcher colours the tabs by container.
 - Verification: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
 - Spec cases for the CLI diagnostics surface pass; they need the approval step
   below before `spec check` calls the app done.

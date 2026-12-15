@@ -26,8 +26,8 @@ use nexus_net::{
     AdblockFilter, FilterEngine, FilteringProxy, HttpsDecision, HttpsOnly, ProxyOptions, load_dir,
     load_starter,
 };
-use nexus_privacy::partition_key;
-use nexus_storage::{RedbSessionStore, Session, SessionStore, SessionTab};
+use nexus_privacy::{Container, ContainerStore, partition_key};
+use nexus_storage::{JsonContainerStore, RedbSessionStore, Session, SessionStore, SessionTab};
 use nexus_ui::{
     OmniboxInput, ShellAction, SplitAxis, SplitLayout, Suggestion, SuggestionKind, parse_omnibox,
     rank_suggestions,
@@ -108,6 +108,10 @@ struct Browser {
     proxy_url: Option<Url>,
     /// Why filtering is not active, if it is not.
     filter_problem: Option<String>,
+    container_store: JsonContainerStore,
+    containers: Vec<Container>,
+    /// The container switcher is a panel, toggled by the toolbar.
+    containers_open: bool,
     status: String,
 }
 
@@ -133,6 +137,7 @@ impl Browser {
         // reported instead of silently pretending to filter.
         let mut adblock = AdblockFilter::new();
         let mut filter_problem = None;
+        let mut container_problem = None;
         if let Err(err) = load_starter(&mut adblock) {
             filter_problem = Some(err.to_string());
         }
@@ -140,6 +145,14 @@ impl Browser {
             filter_problem = Some(err.to_string());
         }
         let filter = Arc::new(adblock);
+        let container_store = JsonContainerStore::in_profile(data_dir);
+        let containers = match container_store.list() {
+            Ok(containers) => containers,
+            Err(err) => {
+                container_problem = Some(err.to_string());
+                Vec::new()
+            }
+        };
         let (proxy, proxy_url, proxy_problem) = if config.privacy.adblock {
             match FilteringProxy::start_with(
                 Arc::clone(&filter) as Arc<dyn FilterEngine>,
@@ -181,8 +194,14 @@ impl Browser {
             proxy,
             proxy_url,
             filter_problem,
+            container_store,
+            containers,
+            containers_open: false,
             status: String::new(),
         };
+        if let Some(problem) = container_problem {
+            browser.status = problem;
+        }
 
         if browser.config.tabs.restore_session {
             match browser.sessions.load() {
@@ -204,10 +223,16 @@ impl Browser {
 
     /// Opens a tab and makes it the only visible pane.
     fn open_tab(&mut self, private: bool, url: Option<Url>) {
+        self.open_tab_in(DEFAULT_CONTAINER, private, url);
+    }
+
+    /// Opens a tab inside a container. Different containers get different
+    /// partitions, so the same site can be signed in twice at once.
+    fn open_tab_in(&mut self, container: ContainerId, private: bool, url: Option<Url>) {
         let container = if private {
             PRIVATE_CONTAINER
         } else {
-            DEFAULT_CONTAINER
+            container
         };
         match self.tabs.open(self.profile, container, url, now_ms()) {
             Ok(id) => {
@@ -216,9 +241,63 @@ impl Browser {
                 }
                 self.panes = vec![id];
                 self.split = None;
+                self.sync_omnibox();
+                self.save_session();
             }
             Err(err) => self.status = err.to_string(),
         }
+    }
+
+    /// Creates a container, persists it and opens a tab in it.
+    fn new_container(&mut self) {
+        const PALETTE: [&str; 8] = [
+            "3b82f6", "ef4444", "22c55e", "eab308", "a855f7", "ec4899", "14b8a6", "f97316",
+        ];
+        let next_id = self
+            .containers
+            .iter()
+            .map(|container| container.id.get())
+            .max()
+            .unwrap_or(1)
+            .saturating_add(1);
+        let color = PALETTE[self.containers.len() % PALETTE.len()];
+        let name = format!("Container {next_id}");
+        let container = match Container::new(ContainerId::new(next_id), &name, color, None) {
+            Ok(container) => container,
+            Err(err) => {
+                self.status = err.to_string();
+                return;
+            }
+        };
+        if let Err(err) = self.container_store.upsert(&container) {
+            self.status = err.to_string();
+            return;
+        }
+        let id = container.id;
+        self.containers.push(container);
+        self.open_tab_in(id, false, None);
+    }
+
+    fn container_of(&self, tab: TabId) -> Option<ContainerId> {
+        self.tabs.get(tab).map(|entry| entry.container)
+    }
+
+    /// Colour a tab label by its container. `None` for the default container and
+    /// for private tabs, which the theme already distinguishes.
+    fn container_color(&self, container: ContainerId) -> Option<egui::Color32> {
+        if container == DEFAULT_CONTAINER || container == PRIVATE_CONTAINER {
+            return None;
+        }
+        let found = self
+            .containers
+            .iter()
+            .find(|candidate| candidate.id == container)?;
+        let hex = u32::from_str_radix(&found.color, 16).ok()?;
+        Some(egui::Color32::from_rgb(
+            ((hex >> 16) & 0xff) as u8,
+            ((hex >> 8) & 0xff) as u8,
+            (hex & 0xff) as u8,
+        ))
     }
 
     fn restore(&mut self, session: &Session) {
@@ -696,6 +775,10 @@ impl Browser {
             .iter()
             .map(|tab| self.loading.contains(&tab.id))
             .collect();
+        let colors: Vec<Option<egui::Color32>> = tabs
+            .iter()
+            .map(|tab| self.container_color(tab.container))
+            .collect();
         let vertical = self.config.tabs.layout == TabLayout::Vertical;
         let scroll = if vertical {
             egui::ScrollArea::vertical()
@@ -703,16 +786,19 @@ impl Browser {
             egui::ScrollArea::horizontal()
         };
         scroll.id_salt("nexus-tabs").show(ui, |ui| {
-            for (tab, is_loading) in tabs.iter().zip(loading) {
-                Self::tab_row(ui, tab, active, is_loading, actions);
-            }
-            if ui
-                .small_button("+")
-                .on_hover_text("New tab (Ctrl+T)")
-                .clicked()
-            {
-                actions.push(ShellAction::NewTab);
-            }
+            // A strip is one row; only the vertical layout stacks.
+            ui.horizontal(|ui| {
+                for ((tab, is_loading), color) in tabs.iter().zip(loading).zip(colors) {
+                    Self::tab_row(ui, tab, active, is_loading, color, actions);
+                }
+                if ui
+                    .small_button("+")
+                    .on_hover_text("New tab (Ctrl+T)")
+                    .clicked()
+                {
+                    actions.push(ShellAction::NewTab);
+                }
+            });
         });
     }
 
@@ -721,6 +807,7 @@ impl Browser {
         tab: &Tab,
         active: Option<TabId>,
         loading: bool,
+        color: Option<egui::Color32>,
         actions: &mut Vec<ShellAction>,
     ) {
         let label = tab_label(tab);
@@ -730,6 +817,10 @@ impl Browser {
             format!("- {label}")
         } else {
             label
+        };
+        let label = match color {
+            Some(color) => egui::RichText::new(label).color(color),
+            None => egui::RichText::new(label),
         };
         ui.horizontal(|ui| {
             if ui.selectable_label(Some(tab.id) == active, label).clicked() {
@@ -785,7 +876,7 @@ impl Browser {
                 }
             }
 
-            let width = (ui.available_width() - 260.0).max(160.0);
+            let width = (ui.available_width() - 300.0).max(160.0);
             let response = ui.add_sized(
                 [width, 24.0],
                 egui::TextEdit::singleline(&mut self.omnibox)
@@ -858,6 +949,24 @@ impl Browser {
                     None => self.status = "no tab to split".to_owned(),
                 }
             }
+
+            // Containers: a tab belongs to one, and a different container means
+            // a different cookie jar.
+            let current = active.and_then(|tab| self.container_of(tab));
+            let current = current.unwrap_or(DEFAULT_CONTAINER);
+            let label = self
+                .containers
+                .iter()
+                .find(|container| container.id == current)
+                .map_or_else(|| "Default".to_owned(), |container| container.name.clone());
+            let short: String = label.chars().take(12).collect();
+            if ui
+                .selectable_label(self.containers_open, short)
+                .on_hover_text(format!("Container: {label}"))
+                .clicked()
+            {
+                self.containers_open = !self.containers_open;
+            }
         });
     }
 
@@ -908,30 +1017,74 @@ impl Browser {
         actions.push(ShellAction::Navigate { tab, input });
     }
 
-    fn suggestion_popup(&mut self, ctx: &egui::Context, actions: &mut Vec<ShellAction>) {
-        if self.suggestions.is_empty() || self.omnibox_rect == egui::Rect::NOTHING {
-            return;
-        }
-        let position = self.omnibox_rect.left_bottom() + egui::vec2(0.0, 4.0);
+    /// Suggestions, drawn as a panel rather than a floating area: a native view
+    /// paints over anything that overlaps it, so an area under the toolbar would
+    /// simply be invisible.
+    fn suggestion_panel(&mut self, ui: &mut egui::Ui, actions: &mut Vec<ShellAction>) {
         let mut chosen = None;
-        egui::Area::new(egui::Id::unique("nexus-omnibox-suggestions"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(position)
-            .show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_min_width(self.omnibox_rect.width());
-                    for suggestion in &self.suggestions {
-                        let text = format!("{}   {}", suggestion.title, suggestion.subtitle);
-                        if ui.selectable_label(false, text).clicked() {
-                            chosen = Some(suggestion.title.clone());
-                        }
+        egui::ScrollArea::vertical()
+            .max_height(180.0)
+            .id_salt("nexus-suggestions")
+            .show(ui, |ui| {
+                for suggestion in &self.suggestions {
+                    let text = format!("{}   {}", suggestion.title, suggestion.subtitle);
+                    if ui.selectable_label(false, text).clicked() {
+                        chosen = Some(suggestion.title.clone());
                     }
-                });
+                }
             });
         if let Some(text) = chosen {
-            self.omnibox = text;
+            self.omnibox = text.clone();
             self.suggestions.clear();
-            self.submit_omnibox(actions);
+            if let Some(tab) = self.tabs.active() {
+                actions.push(ShellAction::Navigate { tab, input: text });
+            }
+        }
+    }
+
+    /// Container switcher, also a panel: opening a tab is a tab action, and the
+    /// menu machinery would be hidden behind the view anyway.
+    fn container_panel(&mut self, ui: &mut egui::Ui) {
+        let entries: Vec<(ContainerId, String, egui::Color32)> = self
+            .containers
+            .iter()
+            .map(|container| {
+                (
+                    container.id,
+                    container.name.clone(),
+                    self.container_color(container.id)
+                        .unwrap_or(egui::Color32::GRAY),
+                )
+            })
+            .collect();
+
+        let mut chosen = None;
+        let mut create = false;
+        let mut close = false;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Default").clicked() {
+                chosen = Some(DEFAULT_CONTAINER);
+            }
+            for (id, name, color) in entries {
+                if ui.button(egui::RichText::new(name).color(color)).clicked() {
+                    chosen = Some(id);
+                }
+            }
+            if ui.button("New container").clicked() {
+                create = true;
+            }
+            if ui.button("Close").clicked() {
+                close = true;
+            }
+        });
+        if let Some(container) = chosen {
+            self.containers_open = false;
+            self.open_tab_in(container, false, None);
+        } else if create {
+            self.containers_open = false;
+            self.new_container();
+        } else if close {
+            self.containers_open = false;
         }
     }
 
@@ -1048,13 +1201,18 @@ impl eframe::App for Browser {
             egui::Panel::top("nexus-tabs").show(ui, |ui| self.tab_strip(ui, &mut actions));
         }
         egui::Panel::top("nexus-toolbar").show(ui, |ui| self.toolbar(ui, &mut actions));
+        if self.containers_open {
+            egui::Panel::top("nexus-containers").show(ui, |ui| self.container_panel(ui));
+        }
+        if !self.suggestions.is_empty() {
+            egui::Panel::top("nexus-suggestions")
+                .show(ui, |ui| self.suggestion_panel(ui, &mut actions));
+        }
         if self.find_open {
             egui::Panel::top("nexus-find").show(ui, |ui| self.find_bar(ui, &mut actions));
         }
         egui::Panel::bottom("nexus-status").show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::no_frame().show(ui, |ui| self.content(ui));
-
-        self.suggestion_popup(&ctx, &mut actions);
 
         for action in actions {
             self.apply(action);
