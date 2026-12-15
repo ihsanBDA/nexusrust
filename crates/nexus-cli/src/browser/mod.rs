@@ -541,6 +541,39 @@ impl Browser {
 
     // --------------------------------------------------------------- vault
 
+    /// Fills the login form for this page when the vault is unlocked and holds a
+    /// credential for its origin. Nothing happens while the vault is locked: the
+    /// user has not typed the master password, so we do not even look.
+    fn autofill(&mut self, tab: TabId) {
+        if !self.vault.is_unlocked() {
+            return;
+        }
+        let Some(entry) = self.tabs.get(tab) else {
+            return;
+        };
+        let Some(url) = entry.url.clone() else { return };
+        let Some(origin) = origin_of(&url) else {
+            return;
+        };
+        let Ok(rows) = self.vault.list() else {
+            return;
+        };
+        let Some(summary) = rows.iter().find(|summary| summary.origin == origin) else {
+            return;
+        };
+        let Ok(credential) = self.vault.get(summary.id) else {
+            return;
+        };
+        let script = fill_script(&credential.username, credential.password.expose());
+        let mut result = Ok(());
+        self.with_view(Some(tab), |view| {
+            result = view.eval(&script);
+        });
+        if let Err(err) = result {
+            self.status = err.to_string();
+        }
+    }
+
     fn open_vault(&mut self) {
         self.vault_open = true;
         self.refresh_vault();
@@ -984,6 +1017,7 @@ impl Browser {
                 }
                 self.save_session();
                 self.record_visit(tab);
+                self.autofill(tab);
             }
             LoadEvent::Failed { url, message } => {
                 self.loading.remove(&tab);
@@ -1796,6 +1830,73 @@ fn pump_toolkit() -> bool {
     false
 }
 
+/// Origin of a page: scheme, host and port, nothing else. A credential saved for
+/// a path is still a credential for its origin.
+fn origin_of(url: &Url) -> Option<Url> {
+    if !is_recordable(url) {
+        return None;
+    }
+    let mut origin = url.clone();
+    origin.set_path("/");
+    origin.set_query(None);
+    origin.set_fragment(None);
+    Some(origin)
+}
+
+/// Script that fills the first password field and the field before it.
+///
+/// It only writes into fields that are empty, dispatches the events a framework
+/// listens for, and stops at the first form it fills, so a page with a login and
+/// a sign-up form does not get both filled.
+fn fill_script(username: &str, password: &str) -> String {
+    format!(
+        r"(() => {{
+  const username = {};
+  const password = {};
+  const fields = Array.from(document.querySelectorAll('input[type=password]'))
+    .filter((field) => field.value === '' && !field.disabled && !field.readOnly);
+  if (fields.length === 0) return;
+  const passwordField = fields[0];
+  const form = passwordField.form || document;
+  const candidates = Array.from(form.querySelectorAll('input'))
+    .filter((field) => field !== passwordField && field.value === '')
+    .filter((field) => ['text', 'email', 'tel', 'username', ''].includes(field.type))
+    .filter((field) => field.disabled === false && field.readOnly === false);
+  const userField = candidates.find((field) => field.autocomplete === 'username') || candidates[0];
+  const set = (field, value) => {{
+    field.focus();
+    field.value = value;
+    field.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    field.dispatchEvent(new Event('change', {{ bubbles: true }}));
+  }};
+  if (userField) set(userField, username);
+  set(passwordField, password);
+}})();",
+        js_quote(username),
+        js_quote(password)
+    )
+}
+
+/// Quotes a string for embedding in JavaScript.
+fn js_quote(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len() + 2);
+    escaped.push('"');
+    for character in value.chars() {
+        match character {
+            '"' => escaped.push_str("\\\""),
+            '\\' => escaped.push_str("\\\\"),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            '<' => escaped.push_str("\\u003c"),
+            '>' => escaped.push_str("\\u003e"),
+            other => escaped.push(other),
+        }
+    }
+    escaped.push('"');
+    escaped
+}
+
 /// Pages worth a history row: HTTP and HTTPS only.
 fn is_recordable(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https") && url.host_str().is_some()
@@ -1832,6 +1933,30 @@ fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn origin_drops_the_path_and_query() {
+        let origin =
+            origin_of(&Url::parse("https://mail.example/login?next=%2Finbox").expect("url"))
+                .expect("origin");
+        assert_eq!(origin.as_str(), "https://mail.example/");
+        assert_eq!(
+            origin_of(&Url::parse("http://127.0.0.1:8080/a/b").expect("url"))
+                .expect("origin")
+                .as_str(),
+            "http://127.0.0.1:8080/"
+        );
+        assert!(origin_of(&Url::parse("about:blank").expect("url")).is_none());
+    }
+
+    #[test]
+    fn the_fill_script_quotes_what_it_embeds() {
+        let script = fill_script("ada\"x", "p\\w</script>");
+        assert!(script.contains(r#""ada\"x""#), "{script}");
+        assert!(script.contains(r#""p\\w\u003c/script\u003e""#), "{script}");
+        assert!(script.contains("dispatchEvent"));
+        assert!(!script.contains("</script>"));
+    }
 
     #[test]
     fn only_real_pages_are_recorded() {

@@ -26,6 +26,18 @@ argon2 = "0.5"
 base64 = "0.22"
 chacha20poly1305 = "0.10"
 rand_core = { version = "0.6", features = ["getrandom"] }
+hyper = { version = "1", features = ["client", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "http2", "tokio"] }
+hyper-rustls = { version = "0.27", default-features = false, features = [
+    "http1",
+    "http2",
+    "ring",
+    "webpki-roots",
+] }
+http-body-util = "0.1"
+bytes = "1"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 adblock = { version = "0.13", default-features = false, features = [
     "embedded-domain-resolver",
     "full-regex-handling",
