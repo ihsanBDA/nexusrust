@@ -28,8 +28,9 @@ use nexus_net::{
 };
 use nexus_privacy::{Container, ContainerStore, partition_key};
 use nexus_storage::{
-    HistoryQuery, HistoryStore, JsonContainerStore, NewVisit, RedbHistoryStore, RedbSessionStore,
-    Session, SessionStore, SessionTab, Visit,
+    Bookmark, BookmarkKind, BookmarkStore, HistoryQuery, HistoryStore, JsonContainerStore,
+    NewBookmark, NewVisit, RedbBookmarkStore, RedbHistoryStore, RedbSessionStore, Session,
+    SessionStore, SessionTab, Visit,
 };
 use nexus_ui::{
     OmniboxCommand, OmniboxInput, ShellAction, SplitAxis, SplitLayout, Suggestion, SuggestionKind,
@@ -117,6 +118,9 @@ struct Browser {
     /// Recent visits, loaded when the history panel opens.
     history_rows: Vec<Visit>,
     history_open: bool,
+    bookmarks: RedbBookmarkStore,
+    bookmark_rows: Vec<Bookmark>,
+    bookmarks_open: bool,
     /// The container switcher is a panel, toggled by the toolbar.
     containers_open: bool,
     status: String,
@@ -138,6 +142,7 @@ impl Browser {
         );
         let sessions = RedbSessionStore::open(data_dir.join("session.redb"))?;
         let history = RedbHistoryStore::open(data_dir.join("history.redb"))?;
+        let bookmarks = RedbBookmarkStore::open(data_dir.join("bookmarks.redb"))?;
         let tabs = TabManager::new(config.tabs.max_tabs)?;
 
         // Filtering: the starter list, then whatever lists the user dropped in
@@ -208,6 +213,9 @@ impl Browser {
             history,
             history_rows: Vec::new(),
             history_open: false,
+            bookmarks,
+            bookmark_rows: Vec::new(),
+            bookmarks_open: false,
             status: String::new(),
         };
         if let Some(problem) = container_problem {
@@ -382,6 +390,129 @@ impl Browser {
         }
     }
 
+    // ----------------------------------------------------------- bookmarks
+
+    /// Bookmarks the active page. Repeating it on the same URL is reported, not
+    /// silently duplicated.
+    fn bookmark_active(&mut self) {
+        let Some(tab) = self.tabs.active() else {
+            self.status = "no page to bookmark".to_owned();
+            return;
+        };
+        let Some(entry) = self.tabs.get(tab) else {
+            return;
+        };
+        let Some(url) = entry.url.clone() else {
+            self.status = "this tab has no page yet".to_owned();
+            return;
+        };
+        let title = if entry.title.is_empty() {
+            url.as_str().to_owned()
+        } else {
+            entry.title.clone()
+        };
+        if let Ok(existing) = self.bookmarks.search(url.as_str())
+            && existing.iter().any(|bookmark| {
+                matches!(&bookmark.kind, BookmarkKind::Link { url: saved } if *saved == url)
+            })
+        {
+            self.status = "already bookmarked".to_owned();
+            return;
+        }
+        let bookmark = NewBookmark {
+            parent: None,
+            kind: BookmarkKind::Link { url },
+            title,
+            tags: Vec::new(),
+        };
+        match self.bookmarks.create(bookmark) {
+            Ok(_) => {
+                self.status = "bookmarked".to_owned();
+                if self.bookmarks_open {
+                    self.refresh_bookmarks();
+                }
+            }
+            Err(err) => self.status = err.to_string(),
+        }
+    }
+
+    fn open_bookmarks(&mut self) {
+        self.bookmarks_open = true;
+        self.refresh_bookmarks();
+    }
+
+    fn refresh_bookmarks(&mut self) {
+        let mut rows = Vec::new();
+        if let Ok(roots) = self.bookmarks.children(None) {
+            for root in roots {
+                if root.kind == BookmarkKind::Folder {
+                    if let Ok(children) = self.bookmarks.children(Some(root.id)) {
+                        rows.extend(children);
+                    }
+                } else {
+                    rows.push(root);
+                }
+            }
+        }
+        self.bookmark_rows = rows;
+    }
+
+    fn bookmarks_panel(&mut self, ui: &mut egui::Ui, actions: &mut Vec<ShellAction>) {
+        let mut chosen = None;
+        let mut remove = None;
+        let mut close = false;
+        let mut add_current = false;
+        ui.horizontal(|ui| {
+            ui.label(format!("Bookmarks · {}", self.bookmark_rows.len()));
+            if ui.button("Bookmark this page (Ctrl+D)").clicked() {
+                add_current = true;
+            }
+            if ui.button("Close").clicked() {
+                close = true;
+            }
+        });
+        egui::ScrollArea::vertical()
+            .max_height(220.0)
+            .id_salt("nexus-bookmarks")
+            .show(ui, |ui| {
+                for bookmark in &self.bookmark_rows {
+                    let BookmarkKind::Link { url } = &bookmark.kind else {
+                        continue;
+                    };
+                    ui.horizontal(|ui| {
+                        let text = format!("{}   {url}", bookmark.title);
+                        if ui.selectable_label(false, text).clicked() {
+                            chosen = Some(url.clone());
+                        }
+                        if ui.small_button("x").clicked() {
+                            remove = Some(bookmark.id);
+                        }
+                    });
+                }
+            });
+        if let Some(url) = chosen {
+            if let Some(tab) = self.tabs.active() {
+                actions.push(ShellAction::Navigate {
+                    tab,
+                    input: url.to_string(),
+                });
+            }
+            self.bookmarks_open = false;
+        }
+        if add_current {
+            self.bookmark_active();
+        }
+        if let Some(id) = remove {
+            if let Err(err) = self.bookmarks.delete(id) {
+                self.status = err.to_string();
+            }
+            self.refresh_bookmarks();
+        }
+        if close {
+            self.bookmarks_open = false;
+        }
+    }
+
     fn container_of(&self, tab: TabId) -> Option<ContainerId> {
         self.tabs.get(tab).map(|entry| entry.container)
     }
@@ -531,6 +662,7 @@ impl Browser {
                 self.status = format!("{expression} — the calculator panel is not wired yet");
             }
             Ok(OmniboxInput::Command(OmniboxCommand::History)) => self.open_history(),
+            Ok(OmniboxInput::Command(OmniboxCommand::Bookmarks)) => self.open_bookmarks(),
             Ok(OmniboxInput::Command(command)) => {
                 self.status = format!(":{command:?} arrives in a later phase");
             }
@@ -823,6 +955,11 @@ impl Browser {
             )
         });
         let (new_tab, close_tab, focus, find, reload, next_tab, back, forward) = keys;
+        let bookmark =
+            ctx.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::D));
+        if bookmark {
+            self.bookmark_active();
+        }
 
         if new_tab {
             actions.push(ShellAction::NewTab);
@@ -1312,6 +1449,10 @@ impl eframe::App for Browser {
         }
         if self.history_open {
             egui::Panel::top("nexus-history").show(ui, |ui| self.history_panel(ui, &mut actions));
+        }
+        if self.bookmarks_open {
+            egui::Panel::top("nexus-bookmarks")
+                .show(ui, |ui| self.bookmarks_panel(ui, &mut actions));
         }
         if !self.suggestions.is_empty() {
             egui::Panel::top("nexus-suggestions")
