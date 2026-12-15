@@ -19,6 +19,8 @@ and the remaining features arrive phase by phase; see
   no request hook), HTTPS-only, starter list plus `<profile>/filters/*.txt`.
 - Privacy: multi-account containers, one storage partition each; the toolbar
   switcher colours the tabs by container.
+- Storage: `redb` history (`:history`, Ctrl+D bookmarks, `:bookmarks`), and an
+  encrypted vault (Argon2id + XChaCha20-Poly1305) waiting for its UI.
 - Verification: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
 - Spec cases for the CLI diagnostics surface pass; they need the approval step
   below before `spec check` calls the app done.

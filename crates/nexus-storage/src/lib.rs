@@ -7,6 +7,7 @@
 
 pub mod bookmark;
 pub mod containers;
+pub mod encrypted_vault;
 pub mod error;
 pub mod history;
 pub mod redb_bookmarks;
@@ -18,6 +19,7 @@ pub mod vault;
 
 pub use bookmark::{Bookmark, BookmarkKind, BookmarkStore, NewBookmark};
 pub use containers::JsonContainerStore;
+pub use encrypted_vault::EncryptedVault;
 pub use error::StorageError;
 pub use history::{HistoryQuery, HistoryStore, NewVisit, Visit};
 pub use redb_bookmarks::RedbBookmarkStore;
