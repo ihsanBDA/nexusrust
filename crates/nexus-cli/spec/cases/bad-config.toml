@@ -1,0 +1,4 @@
+bin.name = "nexus"
+args = ["config", "--path", "bad.toml"]
+status.code = 1
+fs.sandbox = true

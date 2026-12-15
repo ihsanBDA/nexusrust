@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MPL-2.0"
+
+[workspace.dependencies]
+# Shared, pinned once. Heavy engine/render dependencies are added per phase,
+# not here: see ARCHITECTURE.md, "Dependency policy".
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+toml = "0.9"
+url = { version = "2.5", features = ["serde"] }
+zeroize = { version = "1", features = ["derive"] }
+redb = "5"
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+eframe = "0.38"
+
+nexus-core = { path = "crates/nexus-core" }
+nexus-engine = { path = "crates/nexus-engine" }
+nexus-privacy = { path = "crates/nexus-privacy" }
+nexus-storage = { path = "crates/nexus-storage" }
+nexus-ui = { path = "crates/nexus-ui" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"

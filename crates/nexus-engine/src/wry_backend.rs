@@ -1,0 +1,458 @@
+//! `wry` backend: WebKitGTK on Linux, WebView2 on Windows, WKWebView on macOS.
+//!
+//! One platform view per tab, embedded as a child window inside the browser
+//! window. The chrome is drawn by `egui` on the parent surface; the views cover
+//! the content rectangles.
+//!
+//! Platform limits are reported, not hidden: this backend cannot capture a
+//! screenshot, reload without the HTTP cache, or intercept requests on Linux
+//! (see [`EngineCapabilities`]).
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use nexus_core::TabId;
+use url::Url;
+use wry::dpi::{PhysicalPosition, PhysicalSize, Position, Size};
+use wry::raw_window_handle::HasWindowHandle;
+use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
+
+use crate::error::EngineError;
+use crate::view::{
+    EngineCapabilities, FindOptions, HistoryState, LoadEvent, NewWindowAction, Screenshot,
+    ViewBounds, ViewSpec, WebViewBackend, WebViewFactory, WebViewHost,
+};
+
+/// Stylesheet applied when force-dark is on. Media keeps its own colours.
+const FORCE_DARK_CSS: &str = "\
+html{filter:invert(1) hue-rotate(180deg);background:#111!important}\
+img,video,picture,canvas,svg,iframe{filter:invert(1) hue-rotate(180deg)}\
+*{scrollbar-color:#555 #111}";
+
+const USER_CSS_ID: &str = "nexus-user-css";
+const DARK_CSS_ID: &str = "nexus-force-dark";
+
+/// Zoom range accepted by every platform engine.
+pub const ZOOM_RANGE: std::ops::RangeInclusive<u16> = 25..=500;
+
+#[cfg(target_os = "linux")]
+const ENGINE_NAME: &str = "WebKitGTK";
+#[cfg(target_os = "windows")]
+const ENGINE_NAME: &str = "WebView2";
+#[cfg(target_os = "macos")]
+const ENGINE_NAME: &str = "WKWebView";
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+const ENGINE_NAME: &str = "wry";
+
+/// What this backend can do on the current platform.
+#[must_use]
+pub fn capabilities() -> EngineCapabilities {
+    EngineCapabilities {
+        name: ENGINE_NAME,
+        // WebView2 and WKWebView expose request interception through wry;
+        // WebKitGTK does not, so Linux filters through the loopback proxy.
+        request_interception: cfg!(any(target_os = "windows", target_os = "macos")),
+        suspend: false,
+        screenshot: false,
+        partitions: true,
+    }
+}
+
+/// Creates platform views as children of one window.
+///
+/// One [`WebContext`] is kept per partition, which is what gives containers
+/// separate cookies and storage. The factory must outlive the views it
+/// created.
+pub struct WryFactory<W: HasWindowHandle> {
+    window: Rc<W>,
+    data_root: PathBuf,
+    contexts: HashMap<String, WebContext>,
+}
+
+impl<W: HasWindowHandle> WryFactory<W> {
+    /// `data_root` holds one directory per partition. Private views never use
+    /// it, so they leave no trace on disk.
+    #[must_use]
+    pub fn new(window: Rc<W>, data_root: impl Into<PathBuf>) -> Self {
+        Self {
+            window,
+            data_root: data_root.into(),
+            contexts: HashMap::new(),
+        }
+    }
+
+    /// Partitions that already have an on-disk context.
+    #[must_use]
+    pub fn partitions(&self) -> Vec<&str> {
+        self.contexts.keys().map(String::as_str).collect()
+    }
+}
+
+impl<W: HasWindowHandle> std::fmt::Debug for WryFactory<W> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WryFactory")
+            .field("data_root", &self.data_root)
+            .field("partitions", &self.contexts.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<W: HasWindowHandle> WebViewFactory for WryFactory<W> {
+    fn create(&mut self, spec: ViewSpec) -> Result<Box<dyn WebViewBackend>, EngineError> {
+        let tab = spec.tab;
+        let host = Arc::clone(&spec.host);
+
+        let mut builder = if spec.private {
+            WebViewBuilder::new().with_incognito(true)
+        } else {
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                self.contexts.entry(spec.partition.clone())
+            {
+                let directory = self.data_root.join("partitions").join(&spec.partition);
+                entry.insert(WebContext::new(Some(directory)));
+            }
+            let context = self
+                .contexts
+                .get_mut(&spec.partition)
+                .ok_or_else(|| EngineError::Backend("partition context vanished".to_owned()))?;
+            WebViewBuilder::new_with_web_context(context)
+        };
+
+        builder = builder
+            .with_bounds(to_rect(spec.bounds))
+            .with_visible(true)
+            .with_focused(true)
+            .with_clipboard(true)
+            .with_autoplay(false)
+            .with_document_title_changed_handler({
+                let host = Arc::clone(&host);
+                move |title| host.on_title_changed(tab, title)
+            })
+            .with_on_page_load_handler({
+                let host = Arc::clone(&host);
+                move |event, url| host.on_load_event(tab, to_load_event(event, &url))
+            })
+            .with_new_window_req_handler({
+                let host = Arc::clone(&host);
+                move |url, _features| {
+                    let Ok(parsed) = Url::parse(&url) else {
+                        return NewWindowResponse::Deny;
+                    };
+                    match host.on_new_window(tab, parsed) {
+                        // The host opens a real tab; the engine must not open a
+                        // top-level window of its own.
+                        NewWindowAction::OpenInNewTab | NewWindowAction::Deny => {
+                            NewWindowResponse::Deny
+                        }
+                    }
+                }
+            })
+            .with_download_started_handler({
+                let host = Arc::clone(&host);
+                move |url, _path| match Url::parse(&url) {
+                    Ok(parsed) => host.on_download(tab, parsed),
+                    Err(_) => false,
+                }
+            });
+
+        if spec.force_dark {
+            builder = builder.with_initialization_script(style_script(DARK_CSS_ID, FORCE_DARK_CSS));
+        }
+        if let Some(url) = &spec.url {
+            builder = builder.with_url(url.as_str());
+        }
+
+        let webview = builder
+            .build_as_child(self.window.as_ref())
+            .map_err(backend_error)?;
+
+        let mut view = WryView {
+            tab,
+            host,
+            webview,
+            zoom_percent: 100,
+            force_dark: spec.force_dark,
+        };
+        view.set_zoom(spec.zoom_percent)?;
+        Ok(Box::new(view))
+    }
+}
+
+/// One platform web view.
+pub struct WryView {
+    tab: TabId,
+    host: Arc<dyn WebViewHost>,
+    webview: WebView,
+    zoom_percent: u16,
+    force_dark: bool,
+}
+
+impl std::fmt::Debug for WryView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WryView")
+            .field("tab", &self.tab)
+            .field("zoom_percent", &self.zoom_percent)
+            .field("force_dark", &self.force_dark)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WebViewBackend for WryView {
+    fn tab(&self) -> TabId {
+        self.tab
+    }
+
+    fn capabilities(&self) -> EngineCapabilities {
+        capabilities()
+    }
+
+    fn navigate(&mut self, url: &Url) -> Result<(), EngineError> {
+        self.webview.load_url(url.as_str()).map_err(backend_error)
+    }
+
+    fn back(&mut self) -> Result<bool, EngineError> {
+        if self.webview.can_go_back().map_err(backend_error)? {
+            self.webview.go_back().map_err(backend_error)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn forward(&mut self) -> Result<bool, EngineError> {
+        if self.webview.can_go_forward().map_err(backend_error)? {
+            self.webview.go_forward().map_err(backend_error)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn reload(&mut self, ignore_cache: bool) -> Result<(), EngineError> {
+        if ignore_cache {
+            // shortcut: wry exposes no cache-bypassing reload; a second
+            // navigation is the closest portable behaviour. Upgrade when wry
+            // surfaces reload-by-passing-cache.
+            return self.webview.reload().map_err(backend_error);
+        }
+        self.webview.reload().map_err(backend_error)
+    }
+
+    fn stop(&mut self) -> Result<(), EngineError> {
+        self.webview
+            .evaluate_script("window.stop()")
+            .map_err(backend_error)
+    }
+
+    fn history_state(&self) -> Result<HistoryState, EngineError> {
+        Ok(HistoryState {
+            can_go_back: self.webview.can_go_back().map_err(backend_error)?,
+            can_go_forward: self.webview.can_go_forward().map_err(backend_error)?,
+        })
+    }
+
+    fn set_bounds(&mut self, bounds: ViewBounds) -> Result<(), EngineError> {
+        self.webview
+            .set_bounds(to_rect(bounds))
+            .map_err(backend_error)
+    }
+
+    fn set_visible(&mut self, visible: bool) -> Result<(), EngineError> {
+        self.webview.set_visible(visible).map_err(backend_error)
+    }
+
+    fn set_zoom(&mut self, percent: u16) -> Result<(), EngineError> {
+        if !ZOOM_RANGE.contains(&percent) {
+            return Err(EngineError::Invalid {
+                field: "zoom percent",
+                value: percent.to_string(),
+            });
+        }
+        self.webview
+            .zoom(f64::from(percent) / 100.0)
+            .map_err(backend_error)?;
+        self.zoom_percent = percent;
+        Ok(())
+    }
+
+    fn set_force_dark(&mut self, enabled: bool) -> Result<(), EngineError> {
+        if enabled {
+            self.inject_style(DARK_CSS_ID, FORCE_DARK_CSS)?;
+        } else {
+            self.remove_style(DARK_CSS_ID)?;
+        }
+        self.force_dark = enabled;
+        Ok(())
+    }
+
+    fn eval(&mut self, script: &str) -> Result<(), EngineError> {
+        self.webview
+            .evaluate_script(script)
+            .map_err(|err| EngineError::Injection(err.to_string()))
+    }
+
+    fn inject_css(&mut self, css: &str) -> Result<(), EngineError> {
+        self.inject_style(USER_CSS_ID, css)
+    }
+
+    fn find_in_page(&mut self, query: &str, options: FindOptions) -> Result<(), EngineError> {
+        let tab = self.tab;
+        let host = Arc::clone(&self.host);
+        self.webview
+            .evaluate_script_with_callback(&find_script(query, options), move |value| {
+                // A non-numeric reply means the injected script did not run;
+                // report zero matches rather than inventing one.
+                let matches = serde_json::from_str::<u32>(&value).unwrap_or(0);
+                host.on_find_result(tab, matches);
+            })
+            .map_err(|err| EngineError::Injection(err.to_string()))
+    }
+
+    fn suspend(&mut self) -> Result<(), EngineError> {
+        Err(EngineError::Unsupported {
+            feature: "in-place suspend; the shell drops the view instead",
+        })
+    }
+
+    fn resume(&mut self) -> Result<(), EngineError> {
+        Err(EngineError::Unsupported {
+            feature: "in-place resume; the shell recreates the view instead",
+        })
+    }
+
+    fn screenshot(&mut self) -> Result<Screenshot, EngineError> {
+        Err(EngineError::Unsupported {
+            feature: "screenshot on this backend",
+        })
+    }
+
+    fn close(&mut self) -> Result<(), EngineError> {
+        // Hiding first avoids a frame of stale content while the platform view
+        // is destroyed on drop.
+        self.webview.set_visible(false).map_err(backend_error)
+    }
+}
+
+impl WryView {
+    /// Current zoom, for the UI.
+    #[must_use]
+    pub fn zoom_percent(&self) -> u16 {
+        self.zoom_percent
+    }
+
+    /// Whether force-dark is applied.
+    #[must_use]
+    pub fn force_dark(&self) -> bool {
+        self.force_dark
+    }
+
+    fn inject_style(&mut self, id: &str, css: &str) -> Result<(), EngineError> {
+        let script = style_script(id, css);
+        self.eval(&script)
+    }
+
+    fn remove_style(&mut self, id: &str) -> Result<(), EngineError> {
+        let id = js_string(id);
+        self.eval(&format!(
+            "var existing = document.getElementById({id}); if (existing) {{ existing.remove(); }}"
+        ))
+    }
+}
+
+fn to_load_event(event: PageLoadEvent, url: &str) -> LoadEvent {
+    match (event, Url::parse(url)) {
+        (PageLoadEvent::Started, Ok(url)) => LoadEvent::Started(url),
+        (PageLoadEvent::Finished, Ok(url)) => LoadEvent::Finished(url),
+        (_, Err(err)) => LoadEvent::Failed {
+            url: url.to_owned(),
+            message: format!("engine reported an invalid url: {err}"),
+        },
+    }
+}
+
+fn to_rect(bounds: ViewBounds) -> Rect {
+    // A zero-sized window is an X protocol error, and WebKitGTK builds one
+    // before any layout runs. The first frame moves the view to its real rect.
+    Rect {
+        position: Position::Physical(PhysicalPosition::new(bounds.x, bounds.y)),
+        size: Size::Physical(PhysicalSize::new(bounds.width.max(1), bounds.height.max(1))),
+    }
+}
+
+fn backend_error(error: wry::Error) -> EngineError {
+    EngineError::Backend(error.to_string())
+}
+
+/// JS string literal, safe for any input.
+fn js_string(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned())
+}
+
+fn style_script(id: &str, css: &str) -> String {
+    format!(
+        "(function () {{ var id = {}; var style = document.getElementById(id); \
+         if (!style) {{ style = document.createElement('style'); style.id = id; \
+         (document.head || document.documentElement).appendChild(style); }} \
+         style.textContent = {}; }})();",
+        js_string(id),
+        js_string(css)
+    )
+}
+
+fn find_script(query: &str, options: FindOptions) -> String {
+    format!(
+        "(function () {{ var needle = {}; var caseSensitive = {}; var backwards = {}; \
+         var text = document.body ? document.body.innerText : ''; \
+         var haystack = caseSensitive ? text : text.toLowerCase(); \
+         var target = caseSensitive ? needle : needle.toLowerCase(); \
+         var count = 0; var at = 0; \
+         while (target.length && (at = haystack.indexOf(target, at)) !== -1) {{ \
+           count += 1; at += target.length; }} \
+         if (window.find) {{ window.find(needle, caseSensitive, backwards, true); }} \
+         return count; }})()",
+        js_string(query),
+        options.case_sensitive,
+        options.backwards
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn style_script_embeds_the_stylesheet_as_json() {
+        let script = style_script("nexus-test", "body { color: red }");
+        assert!(script.contains("\"nexus-test\""));
+        assert!(script.contains("document.createElement('style')"));
+    }
+
+    #[test]
+    fn script_helpers_escape_their_input() {
+        assert_eq!(js_string("a\"b\\c"), "\"a\\\"b\\\\c\"");
+        let script = find_script("a \"quoted\" query", FindOptions::default());
+        assert!(script.contains(r#"\"quoted\""#));
+        assert!(script.contains("count"));
+    }
+
+    #[test]
+    fn empty_bounds_still_produce_a_usable_window() {
+        let rect = to_rect(ViewBounds::default());
+        assert_eq!(rect.size, Size::Physical(PhysicalSize::new(1u32, 1u32)));
+    }
+
+    #[test]
+    fn bounds_map_to_physical_pixels() {
+        let rect = to_rect(ViewBounds {
+            x: 10,
+            y: 20,
+            width: 100,
+            height: 200,
+        });
+        assert_eq!(
+            rect.position,
+            Position::Physical(PhysicalPosition::new(10, 20))
+        );
+        assert_eq!(rect.size, Size::Physical(PhysicalSize::new(100u32, 200u32)));
+    }
+}

@@ -1,0 +1,6 @@
+ram_mb = 2048
+cpu_threads = 4
+download_kbps = 0
+upload_kbps = 0
+sleep_after_minutes = 15
+sleep_enabled = true

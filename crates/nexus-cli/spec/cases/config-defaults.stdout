@@ -1,0 +1,43 @@
+[tabs]
+layout = "horizontal"
+max_tabs = 200
+restore_session = true
+
+[sleeping_tabs]
+enabled = true
+idle_minutes = 15
+suspend_pinned = false
+
+[privacy]
+adblock = true
+filter_lists = []
+https_only = true
+fingerprint_protection = true
+total_cookie_protection = true
+
+[privacy.proxy]
+kind = "direct"
+
+[limits]
+ram_mb = 2048
+cpu_threads = 4
+download_kbps = 0
+upload_kbps = 0
+
+[downloads]
+segments = 4
+verify_sha256 = true
+
+[lite_mode]
+enabled = false
+text_only = false
+block_third_party_fonts = true
+compress = true
+
+[appearance]
+force_dark = false
+reader_theme = "light"
+default_zoom_percent = 100
+
+[network]
+http3 = true

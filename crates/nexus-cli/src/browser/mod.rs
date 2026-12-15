@@ -1,0 +1,1120 @@
+//! The window shell: egui chrome around one `wry` view per visible pane.
+//!
+//! Layout of a frame:
+//!
+//! 1. Drain engine callbacks queued since the last frame.
+//! 2. Draw the tab strip, toolbar, find bar and status bar.
+//! 3. Reserve a rect per pane with [`egui::EmbeddedView`].
+//! 4. `output_hook` moves each platform view to the rect egui reported.
+//!
+//! Nothing draws the page itself: `wry` owns those pixels.
+
+mod host;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use eframe::egui;
+use nexus_core::{Config, ContainerId, ProfileId, Tab, TabId, TabLayout, TabManager, TabState};
+use nexus_engine::{
+    EngineError, FindOptions, LoadEvent, ViewBounds, ViewSpec, WebViewBackend, WebViewFactory,
+    WryFactory,
+};
+use nexus_privacy::partition_key;
+use nexus_storage::{RedbSessionStore, Session, SessionStore, SessionTab};
+use nexus_ui::{
+    OmniboxInput, ShellAction, SplitAxis, SplitLayout, Suggestion, SuggestionKind, parse_omnibox,
+    rank_suggestions,
+};
+use url::Url;
+
+use host::{HostBridge, HostEvent};
+
+/// Default search engine. One of the open decisions in `ARCHITECTURE.md`;
+/// DuckDuckGo is the least surprising default until the user picks.
+const SEARCH_PREFIX: &str = "https://duckduckgo.com/?q=";
+
+/// Gap between panes, in points.
+const PANE_GAP: f32 = 1.0;
+
+/// Profile used by every tab until profiles get their own UI (Phase 2).
+const DEFAULT_PROFILE: ProfileId = ProfileId::new(1);
+/// Container used by every tab until containers get their own UI (Phase 2).
+const DEFAULT_CONTAINER: ContainerId = ContainerId::new(1);
+/// Container id for private tabs; only its distinctness matters.
+const PRIVATE_CONTAINER: ContainerId = ContainerId::new(0);
+
+/// Starts the window. Returns once the window is closed or creation failed.
+pub fn run(config: Config, data_dir: PathBuf, start_url: Option<Url>) -> Result<(), String> {
+    // wry builds every Linux view inside a GTK window, so GTK must be up
+    // before the first view exists. On Windows and macOS the platform view is
+    // a plain child window and needs no toolkit initialisation.
+    #[cfg(target_os = "linux")]
+    gtk::init().map_err(|err| format!("cannot initialise GTK: {err}"))?;
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("NexusRust")
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([640.0, 400.0]),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "NexusRust",
+        options,
+        Box::new(move |cc| {
+            let browser = Browser::new(cc, config, &data_dir, start_url.clone())?;
+            Ok(Box::new(browser))
+        }),
+    )
+    .map_err(|err| err.to_string())
+}
+
+struct Browser {
+    config: Config,
+    host: Arc<HostBridge>,
+    factory: WryFactory<eframe::EmbeddedViews>,
+    sessions: RedbSessionStore,
+    profile: ProfileId,
+    tabs: TabManager,
+    /// Views that exist. A tab gets one the first time it is shown and keeps it
+    /// until it is closed, so switching back is instant.
+    views: HashMap<TabId, Box<dyn WebViewBackend>>,
+    /// Tabs currently painted in the viewport, left to right.
+    panes: Vec<TabId>,
+    /// Divider ratios, `None` for a single pane.
+    split: Option<SplitLayout>,
+    private_tabs: HashSet<TabId>,
+    loading: HashSet<TabId>,
+    omnibox: String,
+    suggestions: Vec<Suggestion>,
+    omnibox_rect: egui::Rect,
+    focus_omnibox: bool,
+    find_open: bool,
+    find_query: String,
+    find_matches: Option<u32>,
+    status: String,
+}
+
+impl Browser {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        config: Config,
+        data_dir: &Path,
+        start_url: Option<Url>,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+
+        let host = Arc::new(HostBridge::new(cc.egui_ctx.clone()));
+        let factory = WryFactory::new(
+            std::rc::Rc::new(cc.embedded_views().clone()),
+            data_dir.join("engine"),
+        );
+        let sessions = RedbSessionStore::open(data_dir.join("session.redb"))?;
+        let tabs = TabManager::new(config.tabs.max_tabs)?;
+
+        let mut browser = Self {
+            config,
+            host,
+            factory,
+            sessions,
+            profile: DEFAULT_PROFILE,
+            tabs,
+            views: HashMap::new(),
+            panes: Vec::new(),
+            split: None,
+            private_tabs: HashSet::new(),
+            loading: HashSet::new(),
+            omnibox: String::new(),
+            suggestions: Vec::new(),
+            omnibox_rect: egui::Rect::NOTHING,
+            focus_omnibox: false,
+            find_open: false,
+            find_query: String::new(),
+            find_matches: None,
+            status: String::new(),
+        };
+
+        if browser.config.tabs.restore_session {
+            match browser.sessions.load() {
+                Ok(Some(session)) => browser.restore(&session),
+                Ok(None) => {}
+                Err(err) => browser.status = format!("session not restored: {err}"),
+            }
+        }
+        if browser.tabs.tabs().is_empty() {
+            browser.open_tab(false, None);
+        }
+        if let Some(url) = start_url {
+            browser.open_tab(false, Some(url));
+        }
+        Ok(browser)
+    }
+
+    // ---------------------------------------------------------------- tabs
+
+    /// Opens a tab and makes it the only visible pane.
+    fn open_tab(&mut self, private: bool, url: Option<Url>) {
+        let container = if private {
+            PRIVATE_CONTAINER
+        } else {
+            DEFAULT_CONTAINER
+        };
+        match self.tabs.open(self.profile, container, url, now_ms()) {
+            Ok(id) => {
+                if private {
+                    self.private_tabs.insert(id);
+                }
+                self.panes = vec![id];
+                self.split = None;
+            }
+            Err(err) => self.status = err.to_string(),
+        }
+    }
+
+    fn restore(&mut self, session: &Session) {
+        let mut restored = Vec::with_capacity(session.tabs.len());
+        for saved in &session.tabs {
+            match self
+                .tabs
+                .open(self.profile, saved.container, Some(saved.url.clone()), 0)
+            {
+                Ok(id) => {
+                    if let Err(err) = self.tabs.set_title(id, saved.title.clone()) {
+                        self.status = err.to_string();
+                    }
+                    if let Err(err) = self.tabs.set_pinned(id, saved.pinned) {
+                        self.status = err.to_string();
+                    }
+                    restored.push(id);
+                }
+                Err(err) => {
+                    self.status = err.to_string();
+                    break;
+                }
+            }
+        }
+        if restored.is_empty() {
+            return;
+        }
+        let index = session.active_index.min(restored.len() - 1);
+        if let Some(id) = restored.get(index).copied() {
+            if let Err(err) = self.tabs.activate(id, 0) {
+                self.status = err.to_string();
+            }
+            self.panes = vec![id];
+        }
+    }
+
+    fn close_tab(&mut self, tab: TabId) {
+        if let Some(mut view) = self.views.remove(&tab) {
+            if let Err(err) = view.close() {
+                self.status = err.to_string();
+            }
+        }
+        if let Err(err) = self.tabs.close(tab) {
+            self.status = err.to_string();
+        }
+        self.private_tabs.remove(&tab);
+        self.loading.remove(&tab);
+        self.panes.retain(|pane| *pane != tab);
+        if self.panes.is_empty() {
+            if let Some(next) = self.tabs.active() {
+                self.panes.push(next);
+            }
+        }
+        if self.panes.len() < 2 {
+            self.split = None;
+        }
+        self.sync_omnibox();
+    }
+
+    fn activate_tab(&mut self, tab: TabId) {
+        if let Err(err) = self.tabs.activate(tab, now_ms()) {
+            self.status = err.to_string();
+        }
+        if self.panes.len() < 2 {
+            self.panes = vec![tab];
+        }
+        self.sync_omnibox();
+        self.save_session();
+    }
+
+    /// Points the address field at whatever the active tab shows, so switching
+    /// tabs never leaves a stale URL in it.
+    fn sync_omnibox(&mut self) {
+        self.suggestions.clear();
+        let url = self
+            .tabs
+            .active()
+            .and_then(|tab| self.tabs.get(tab))
+            .and_then(|tab| tab.url.as_ref())
+            .map(|url| url.as_str().to_owned());
+        self.omnibox = url.unwrap_or_default();
+    }
+
+    // -------------------------------------------------------------- engine
+
+    /// Creates the platform view for a tab if it does not exist yet.
+    fn ensure_view(&mut self, tab: TabId) -> Result<TabId, EngineError> {
+        if self.views.contains_key(&tab) {
+            return Ok(tab);
+        }
+        let Some(entry) = self.tabs.get(tab) else {
+            return Err(EngineError::ViewNotFound(tab));
+        };
+        let private = self.private_tabs.contains(&tab);
+        let spec = ViewSpec {
+            tab,
+            profile: self.profile,
+            container: entry.container,
+            partition: partition_key(self.profile, entry.container, private)
+                .as_str()
+                .to_owned(),
+            private,
+            url: entry.url.clone(),
+            bounds: ViewBounds::default(),
+            zoom_percent: self.config.appearance.default_zoom_percent,
+            force_dark: self.config.appearance.force_dark,
+            host: Arc::clone(&self.host) as Arc<dyn nexus_engine::WebViewHost>,
+        };
+        let view = self.factory.create(spec)?;
+        self.views.insert(tab, view);
+        Ok(tab)
+    }
+
+    fn navigate(&mut self, tab: TabId, input: &str) {
+        match parse_omnibox(input) {
+            Ok(OmniboxInput::Url(url)) => self.go(tab, url),
+            Ok(OmniboxInput::Search(query)) => {
+                let encoded: String =
+                    url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+                match Url::parse(&format!("{SEARCH_PREFIX}{encoded}")) {
+                    Ok(url) => self.go(tab, url),
+                    Err(err) => self.status = format!("cannot build the search URL: {err}"),
+                }
+            }
+            Ok(OmniboxInput::Calculator(expression)) => {
+                self.status = format!("{expression} — the calculator panel is not wired yet");
+            }
+            Ok(OmniboxInput::Command(command)) => {
+                self.status = format!(":{command:?} arrives in a later phase");
+            }
+            Err(err) => self.status = err.to_string(),
+        }
+    }
+
+    fn go(&mut self, tab: TabId, url: Url) {
+        if let Err(err) = self.ensure_view(tab) {
+            self.status = err.to_string();
+            return;
+        }
+        if let Some(view) = self.views.get_mut(&tab) {
+            if let Err(err) = view.navigate(&url) {
+                self.status = err.to_string();
+            }
+        }
+        if let Err(err) = self.tabs.set_url(tab, url) {
+            self.status = err.to_string();
+        }
+        if self.panes.len() < 2 {
+            self.panes = vec![tab];
+        }
+    }
+
+    fn with_view(&mut self, tab: Option<TabId>, run: impl FnOnce(&mut dyn WebViewBackend)) {
+        let Some(tab) = tab else { return };
+        if let Err(err) = self.ensure_view(tab) {
+            self.status = err.to_string();
+            return;
+        }
+        if let Some(view) = self.views.get_mut(&tab) {
+            run(view.as_mut());
+        }
+    }
+
+    // -------------------------------------------------------------- events
+
+    fn drain_host_events(&mut self) {
+        for event in self.host.drain() {
+            match event {
+                HostEvent::Load { tab, event } => self.on_load(tab, event),
+                HostEvent::Title { tab, title } => {
+                    if let Err(err) = self.tabs.set_title(tab, title) {
+                        self.status = err.to_string();
+                    }
+                }
+                HostEvent::NewWindow { tab, url } => {
+                    let container = self
+                        .tabs
+                        .get(tab)
+                        .map_or(DEFAULT_CONTAINER, |entry| entry.container);
+                    match self.tabs.open(self.profile, container, Some(url), now_ms()) {
+                        Ok(id) => {
+                            self.panes = vec![id];
+                            self.split = None;
+                        }
+                        Err(err) => self.status = err.to_string(),
+                    }
+                }
+                HostEvent::Download { tab, url } => {
+                    self.status = format!("download from {url} (tab {tab}) arrives in Phase 3");
+                }
+                HostEvent::FindResult { matches, .. } => self.find_matches = Some(matches),
+            }
+        }
+    }
+
+    fn on_load(&mut self, tab: TabId, event: LoadEvent) {
+        match event {
+            LoadEvent::Started(url) => {
+                self.loading.insert(tab);
+                if let Err(err) = self.tabs.set_url(tab, url) {
+                    self.status = err.to_string();
+                }
+                self.status = "loading…".to_owned();
+            }
+            LoadEvent::Committed(url) => {
+                if let Err(err) = self.tabs.set_url(tab, url) {
+                    self.status = err.to_string();
+                }
+            }
+            LoadEvent::Finished(_) => {
+                self.loading.remove(&tab);
+                if self.status == "loading…" {
+                    self.status.clear();
+                }
+                self.save_session();
+            }
+            LoadEvent::Failed { url, message } => {
+                self.loading.remove(&tab);
+                self.status = format!("{url}: {message}");
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ actions
+
+    fn apply(&mut self, action: ShellAction) {
+        match action {
+            ShellAction::NewTab => self.open_tab(false, None),
+            ShellAction::NewPrivateTab => self.open_tab(true, None),
+            ShellAction::CloseTab(tab) => self.close_tab(tab),
+            ShellAction::ActivateTab(tab) => self.activate_tab(tab),
+            ShellAction::Navigate { tab, input } => {
+                self.omnibox = input.clone();
+                self.suggestions.clear();
+                self.navigate(tab, &input);
+            }
+            ShellAction::Back(tab) => {
+                let mut result = Ok(false);
+                self.with_view(Some(tab), |view| {
+                    result = view.back();
+                });
+                match result {
+                    Ok(true) => self.omnibox.clear(),
+                    Ok(false) => self.status = "no back entry".to_owned(),
+                    Err(err) => self.status = err.to_string(),
+                }
+            }
+            ShellAction::Forward(tab) => {
+                let mut result = Ok(false);
+                self.with_view(Some(tab), |view| {
+                    result = view.forward();
+                });
+                match result {
+                    Ok(true) => self.omnibox.clear(),
+                    Ok(false) => self.status = "no forward entry".to_owned(),
+                    Err(err) => self.status = err.to_string(),
+                }
+            }
+            ShellAction::Reload { tab, hard } => {
+                let mut result = Ok(());
+                self.with_view(Some(tab), |view| {
+                    result = view.reload(hard);
+                });
+                if let Err(err) = result {
+                    self.status = err.to_string();
+                }
+            }
+            ShellAction::Stop(tab) => {
+                let mut result = Ok(());
+                self.with_view(Some(tab), |view| {
+                    result = view.stop();
+                });
+                if let Err(err) = result {
+                    self.status = err.to_string();
+                }
+            }
+            ShellAction::SetLayout(layout) => self.config.tabs.layout = layout,
+            ShellAction::SplitWith {
+                primary,
+                secondary,
+                axis,
+            } => {
+                if primary == secondary {
+                    self.status = "cannot split a tab with itself".to_owned();
+                } else {
+                    match SplitLayout::new(2, axis) {
+                        Ok(layout) => {
+                            self.split = Some(layout);
+                            self.panes = vec![primary, secondary];
+                        }
+                        Err(err) => self.status = err.to_string(),
+                    }
+                }
+            }
+            ShellAction::CloseSplit(_) => {
+                self.split = None;
+                self.panes = self.tabs.active().into_iter().collect();
+            }
+            ShellAction::SetForceDark(enabled) => {
+                self.config.appearance.force_dark = enabled;
+                let mut failed = None;
+                for view in self.views.values_mut() {
+                    if let Err(err) = view.set_force_dark(enabled) {
+                        failed = Some(err);
+                    }
+                }
+                if let Some(err) = failed {
+                    self.status = err.to_string();
+                }
+            }
+            ShellAction::SetZoom { tab, percent } => {
+                self.with_view(Some(tab), |view| {
+                    let _ = view.set_zoom(percent);
+                });
+            }
+            other => self.status = format!("{other:?} arrives in a later phase"),
+        }
+    }
+
+    // --------------------------------------------------------------- panes
+
+    fn pane_rects(&self, area: egui::Rect) -> Vec<(TabId, egui::Rect)> {
+        let Some(first) = self.panes.first().copied() else {
+            return Vec::new();
+        };
+        let Some(layout) = self.split.as_ref().filter(|_| self.panes.len() >= 2) else {
+            return vec![(first, area)];
+        };
+        let geometry = nexus_ui::Rect {
+            x: area.min.x,
+            y: area.min.y,
+            width: area.width(),
+            height: area.height(),
+        };
+        layout
+            .panes(geometry, PANE_GAP)
+            .into_iter()
+            .zip(self.panes.iter().copied())
+            .map(|(rect, tab)| {
+                (
+                    tab,
+                    egui::Rect::from_min_size(
+                        egui::pos2(rect.x, rect.y),
+                        egui::vec2(rect.width, rect.height),
+                    ),
+                )
+            })
+            .collect()
+    }
+
+    fn content(&mut self, ui: &mut egui::Ui) {
+        let area = ui.available_rect_before_wrap();
+        ui.painter()
+            .rect_filled(area, 0.0, egui::Color32::from_gray(18));
+
+        let rects = self.pane_rects(area);
+        let mut shown = Vec::with_capacity(rects.len());
+        for (tab, rect) in rects {
+            if let Err(err) = self.ensure_view(tab) {
+                self.status = err.to_string();
+                continue;
+            }
+            shown.push(tab);
+            egui::EmbeddedView::new(pane_id(tab)).show_in(ui, rect);
+        }
+
+        let mut failed = None;
+        for (tab, view) in &mut self.views {
+            if shown.contains(tab) {
+                continue;
+            }
+            if let Err(err) = view.set_visible(false) {
+                failed = Some(err);
+            }
+        }
+        if let Some(err) = failed {
+            self.status = err.to_string();
+        }
+        if self.tabs.tabs().is_empty() {
+            ui.label("No tabs open. Ctrl+T opens one.");
+        }
+    }
+
+    // -------------------------------------------------------------- chrome
+
+    fn shortcuts(&mut self, ctx: &egui::Context) -> Vec<ShellAction> {
+        let active = self.tabs.active();
+        let mut actions = Vec::new();
+        let shifted = ctx.input(|input| input.modifiers.shift);
+
+        let keys = ctx.input_mut(|input| {
+            (
+                input.consume_key(egui::Modifiers::CTRL, egui::Key::T),
+                input.consume_key(egui::Modifiers::CTRL, egui::Key::W),
+                input.consume_key(egui::Modifiers::CTRL, egui::Key::L),
+                input.consume_key(egui::Modifiers::CTRL, egui::Key::F),
+                input.consume_key(egui::Modifiers::CTRL, egui::Key::R)
+                    || input.key_pressed(egui::Key::F5),
+                input.consume_key(egui::Modifiers::CTRL, egui::Key::Tab),
+                input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft),
+                input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight),
+            )
+        });
+        let (new_tab, close_tab, focus, find, reload, next_tab, back, forward) = keys;
+
+        if new_tab {
+            actions.push(ShellAction::NewTab);
+        }
+        if close_tab {
+            if let Some(tab) = active {
+                actions.push(ShellAction::CloseTab(tab));
+            }
+        }
+        if focus {
+            self.focus_omnibox = true;
+        }
+        if find {
+            self.find_open = !self.find_open;
+            if !self.find_open {
+                self.find_matches = None;
+            }
+        }
+        if reload {
+            if let Some(tab) = active {
+                actions.push(ShellAction::Reload { tab, hard: shifted });
+            }
+        }
+        if next_tab {
+            let tabs = self.tabs.tabs();
+            if let (Some(current), false) = (
+                tabs.iter().position(|tab| Some(tab.id) == active),
+                tabs.len() < 2,
+            ) {
+                if let Some(next) = tabs.get((current + 1) % tabs.len()) {
+                    actions.push(ShellAction::ActivateTab(next.id));
+                }
+            }
+        }
+        if back {
+            if let Some(tab) = active {
+                actions.push(ShellAction::Back(tab));
+            }
+        }
+        if forward {
+            if let Some(tab) = active {
+                actions.push(ShellAction::Forward(tab));
+            }
+        }
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.find_open = false;
+            self.find_matches = None;
+        }
+        actions
+    }
+
+    fn tab_strip(&self, ui: &mut egui::Ui, actions: &mut Vec<ShellAction>) {
+        let active = self.tabs.active();
+        let tabs: Vec<Tab> = self.tabs.tabs().to_vec();
+        let loading: Vec<bool> = tabs
+            .iter()
+            .map(|tab| self.loading.contains(&tab.id))
+            .collect();
+        let vertical = self.config.tabs.layout == TabLayout::Vertical;
+        let scroll = if vertical {
+            egui::ScrollArea::vertical()
+        } else {
+            egui::ScrollArea::horizontal()
+        };
+        scroll.id_salt("nexus-tabs").show(ui, |ui| {
+            for (tab, is_loading) in tabs.iter().zip(loading) {
+                Self::tab_row(ui, tab, active, is_loading, actions);
+            }
+            if ui
+                .small_button("+")
+                .on_hover_text("New tab (Ctrl+T)")
+                .clicked()
+            {
+                actions.push(ShellAction::NewTab);
+            }
+        });
+    }
+
+    fn tab_row(
+        ui: &mut egui::Ui,
+        tab: &Tab,
+        active: Option<TabId>,
+        loading: bool,
+        actions: &mut Vec<ShellAction>,
+    ) {
+        let label = tab_label(tab);
+        let label = if loading {
+            format!("* {label}")
+        } else if tab.state == TabState::Suspended {
+            format!("- {label}")
+        } else {
+            label
+        };
+        ui.horizontal(|ui| {
+            if ui.selectable_label(Some(tab.id) == active, label).clicked() {
+                actions.push(ShellAction::ActivateTab(tab.id));
+            }
+            if ui
+                .small_button("x")
+                .on_hover_text("Close tab (Ctrl+W)")
+                .clicked()
+            {
+                actions.push(ShellAction::CloseTab(tab.id));
+            }
+        });
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<ShellAction>) {
+        let active = self.tabs.active();
+        let history = active
+            .and_then(|tab| self.views.get(&tab))
+            .and_then(|view| view.history_state().ok())
+            .unwrap_or_default();
+        let is_loading = active.is_some_and(|tab| self.loading.contains(&tab));
+
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(history.can_go_back, egui::Button::new("<"))
+                .on_hover_text("Back (Alt+Left)")
+                .clicked()
+            {
+                if let Some(tab) = active {
+                    actions.push(ShellAction::Back(tab));
+                }
+            }
+            if ui
+                .add_enabled(history.can_go_forward, egui::Button::new(">"))
+                .on_hover_text("Forward (Alt+Right)")
+                .clicked()
+            {
+                if let Some(tab) = active {
+                    actions.push(ShellAction::Forward(tab));
+                }
+            }
+            let reload = ui
+                .button(if is_loading { "Stop" } else { "Reload" })
+                .on_hover_text("Reload (Ctrl+R)");
+            if reload.clicked() {
+                if let Some(tab) = active {
+                    if is_loading {
+                        actions.push(ShellAction::Stop(tab));
+                    } else {
+                        actions.push(ShellAction::Reload { tab, hard: false });
+                    }
+                }
+            }
+
+            let width = (ui.available_width() - 260.0).max(160.0);
+            let response = ui.add_sized(
+                [width, 24.0],
+                egui::TextEdit::singleline(&mut self.omnibox)
+                    .hint_text("Search or enter address  (Ctrl+L)"),
+            );
+            if self.focus_omnibox {
+                response.request_focus();
+                self.focus_omnibox = false;
+            }
+            self.omnibox_rect = response.rect;
+            if response.changed() {
+                self.refresh_suggestions();
+            }
+            if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                self.submit_omnibox(actions);
+            }
+
+            if ui
+                .selectable_label(self.find_open, "Find")
+                .on_hover_text("Find in page (Ctrl+F)")
+                .clicked()
+            {
+                self.find_open = !self.find_open;
+            }
+            if ui
+                .selectable_label(self.config.appearance.force_dark, "Dark")
+                .on_hover_text("Force dark")
+                .clicked()
+            {
+                actions.push(ShellAction::SetForceDark(
+                    !self.config.appearance.force_dark,
+                ));
+            }
+            let vertical = self.config.tabs.layout == TabLayout::Vertical;
+            if ui
+                .selectable_label(vertical, "Tabs")
+                .on_hover_text("Vertical tabs")
+                .clicked()
+            {
+                actions.push(ShellAction::SetLayout(if vertical {
+                    TabLayout::Horizontal
+                } else {
+                    TabLayout::Vertical
+                }));
+            }
+            let split = self.split.is_some();
+            if ui
+                .selectable_label(split, "Split")
+                .on_hover_text("Split view")
+                .clicked()
+            {
+                match active {
+                    Some(tab) if split => actions.push(ShellAction::CloseSplit(tab)),
+                    Some(tab) => {
+                        let other = self
+                            .tabs
+                            .tabs()
+                            .iter()
+                            .find(|candidate| candidate.id != tab)
+                            .map(|candidate| candidate.id);
+                        match other {
+                            Some(secondary) => actions.push(ShellAction::SplitWith {
+                                primary: tab,
+                                secondary,
+                                axis: SplitAxis::Columns,
+                            }),
+                            None => self.status = "open a second tab to split the view".to_owned(),
+                        }
+                    }
+                    None => self.status = "no tab to split".to_owned(),
+                }
+            }
+        });
+    }
+
+    fn refresh_suggestions(&mut self) {
+        let candidates = self.omnibox_candidates();
+        self.suggestions = rank_suggestions(&self.omnibox, candidates, 6);
+    }
+
+    fn omnibox_candidates(&self) -> Vec<Suggestion> {
+        let mut candidates = Vec::new();
+        for tab in self.tabs.tabs() {
+            let Some(url) = &tab.url else { continue };
+            let title = if tab.title.is_empty() {
+                url.as_str().to_owned()
+            } else {
+                tab.title.clone()
+            };
+            candidates.push(Suggestion::new(
+                SuggestionKind::OpenTab,
+                title,
+                url.as_str(),
+            ));
+        }
+        for command in [
+            ("history", "Visit history"),
+            ("settings", "Browser settings"),
+            ("downloads", "Downloads"),
+            ("bookmarks", "Bookmarks"),
+        ] {
+            candidates.push(Suggestion::new(
+                SuggestionKind::Command,
+                format!(":{}", command.0),
+                command.1,
+            ));
+        }
+        candidates
+    }
+
+    fn submit_omnibox(&mut self, actions: &mut Vec<ShellAction>) {
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        let input = self.omnibox.trim().to_owned();
+        if input.is_empty() {
+            return;
+        }
+        self.suggestions.clear();
+        actions.push(ShellAction::Navigate { tab, input });
+    }
+
+    fn suggestion_popup(&mut self, ctx: &egui::Context, actions: &mut Vec<ShellAction>) {
+        if self.suggestions.is_empty() || self.omnibox_rect == egui::Rect::NOTHING {
+            return;
+        }
+        let position = self.omnibox_rect.left_bottom() + egui::vec2(0.0, 4.0);
+        let mut chosen = None;
+        egui::Area::new(egui::Id::unique("nexus-omnibox-suggestions"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(position)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(self.omnibox_rect.width());
+                    for suggestion in &self.suggestions {
+                        let text = format!("{}   {}", suggestion.title, suggestion.subtitle);
+                        if ui.selectable_label(false, text).clicked() {
+                            chosen = Some(suggestion.title.clone());
+                        }
+                    }
+                });
+            });
+        if let Some(text) = chosen {
+            self.omnibox = text;
+            self.suggestions.clear();
+            self.submit_omnibox(actions);
+        }
+    }
+
+    fn find_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<ShellAction>) {
+        ui.horizontal(|ui| {
+            ui.label("Find:");
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.find_query).hint_text("text on this page"),
+            );
+            let submitted =
+                response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            if submitted {
+                if let Some(tab) = self.tabs.active() {
+                    let query = self.find_query.clone();
+                    self.run_find(tab, &query, false, false);
+                    let _ = actions;
+                }
+            }
+            match self.find_matches {
+                Some(0) => ui.label("no matches"),
+                Some(count) => ui.label(format!("{count} matches")),
+                None => ui.label(""),
+            };
+            if ui.button("<").on_hover_text("Previous match").clicked() {
+                if let Some(tab) = self.tabs.active() {
+                    let query = self.find_query.clone();
+                    self.run_find(tab, &query, true, false);
+                }
+            }
+            if ui.button(">").on_hover_text("Next match").clicked() {
+                if let Some(tab) = self.tabs.active() {
+                    let query = self.find_query.clone();
+                    self.run_find(tab, &query, false, false);
+                }
+            }
+            if ui.button("Done").clicked() {
+                self.find_open = false;
+                self.find_matches = None;
+            }
+        });
+    }
+
+    fn run_find(&mut self, tab: TabId, query: &str, backwards: bool, case_sensitive: bool) {
+        if query.is_empty() {
+            return;
+        }
+        let options = FindOptions {
+            case_sensitive,
+            backwards,
+            wrap: true,
+        };
+        let mut result = Ok(());
+        self.with_view(Some(tab), |view| {
+            result = view.find_in_page(query, options);
+        });
+        if let Err(err) = result {
+            self.status = err.to_string();
+        }
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let capabilities = nexus_engine::wry_backend::capabilities();
+        ui.horizontal(|ui| {
+            ui.label(&self.status);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let filter = if capabilities.request_interception {
+                    "in-engine filter"
+                } else {
+                    "proxy filter (Phase 2)"
+                };
+                ui.label(format!("{} · {filter}", capabilities.name));
+            });
+        });
+    }
+}
+
+impl eframe::App for Browser {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        // WebKitGTK posts its work onto the GTK main loop, which we own: no
+        // toolkit loop runs behind eframe. Pump it while it has work, and fall
+        // back to a slow heartbeat so page timers keep firing.
+        let busy = pump_toolkit() || !self.loading.is_empty();
+        ctx.request_repaint_after(if busy {
+            std::time::Duration::from_millis(8)
+        } else {
+            std::time::Duration::from_millis(200)
+        });
+        self.drain_host_events();
+
+        let mut actions = self.shortcuts(&ctx);
+
+        let vertical = self.config.tabs.layout == TabLayout::Vertical;
+        if vertical {
+            egui::Panel::left("nexus-tabs")
+                .resizable(true)
+                .default_size(200.0)
+                .show(ui, |ui| self.tab_strip(ui, &mut actions));
+        } else {
+            egui::Panel::top("nexus-tabs").show(ui, |ui| self.tab_strip(ui, &mut actions));
+        }
+        egui::Panel::top("nexus-toolbar").show(ui, |ui| self.toolbar(ui, &mut actions));
+        if self.find_open {
+            egui::Panel::top("nexus-find").show(ui, |ui| self.find_bar(ui, &mut actions));
+        }
+        egui::Panel::bottom("nexus-status").show(ui, |ui| self.status_bar(ui));
+        egui::CentralPanel::no_frame().show(ui, |ui| self.content(ui));
+
+        self.suggestion_popup(&ctx, &mut actions);
+
+        for action in actions {
+            self.apply(action);
+        }
+    }
+
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        let scale = ctx.pixels_per_point();
+        let mut failed = None;
+        for placed in &output.platform_output.embedded_views {
+            let Some(tab) = self
+                .panes
+                .iter()
+                .copied()
+                .find(|tab| pane_id(*tab) == placed.id)
+            else {
+                continue;
+            };
+            let Some(view) = self.views.get_mut(&tab) else {
+                continue;
+            };
+            let rect = placed.visible;
+            let bounds = ViewBounds {
+                x: (rect.min.x * scale).round() as i32,
+                y: (rect.min.y * scale).round() as i32,
+                width: (rect.width() * scale).round() as u32,
+                height: (rect.height() * scale).round() as u32,
+            };
+            let result = if bounds.is_empty() {
+                view.set_visible(false)
+            } else {
+                view.set_bounds(bounds)
+                    .and_then(|()| view.set_visible(true))
+            };
+            if let Err(err) = result {
+                failed = Some(err);
+            }
+        }
+        if let Some(err) = failed {
+            self.status = err.to_string();
+        }
+    }
+
+    fn on_exit(&mut self) {
+        self.save_session();
+    }
+}
+
+impl Browser {
+    /// Writes the session to disk. Called on navigation, on tab changes and on
+    /// exit, so a crash or a hard kill costs at most the current page.
+    fn save_session(&mut self) {
+        let mut saved = Vec::new();
+        let mut active_index = 0;
+        let active = self.tabs.active();
+        for tab in self.tabs.tabs() {
+            if self.private_tabs.contains(&tab.id) {
+                continue;
+            }
+            let Some(url) = tab.url.clone() else { continue };
+            if Some(tab.id) == active {
+                active_index = saved.len();
+            }
+            saved.push(SessionTab {
+                url,
+                title: tab.title.clone(),
+                container: tab.container,
+                group: tab.group,
+                pinned: tab.pinned,
+                scroll_y: 0.0,
+            });
+        }
+        if saved.is_empty() {
+            // Nothing worth restoring: drop the old snapshot instead of
+            // resurrecting a window the user already closed.
+            if let Err(err) = self.sessions.clear() {
+                eprintln!("nexus: cannot clear the session: {err}");
+            }
+            return;
+        }
+        let session = Session {
+            tabs: saved,
+            active_index,
+            saved_ms: now_ms(),
+        };
+        if let Err(err) = self.sessions.save(&session) {
+            eprintln!("nexus: cannot save the session: {err}");
+        }
+    }
+}
+
+/// Runs pending toolkit work. Returns `true` when anything ran, which is the
+/// signal to keep repainting at full speed.
+#[cfg(target_os = "linux")]
+fn pump_toolkit() -> bool {
+    let mut ran = false;
+    for _ in 0..256 {
+        if !gtk::events_pending() {
+            break;
+        }
+        gtk::main_iteration_do(false);
+        ran = true;
+    }
+    ran
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pump_toolkit() -> bool {
+    false
+}
+
+fn pane_id(tab: TabId) -> egui::Id {
+    egui::Id::unique(("nexus-pane", tab.get()))
+}
+
+fn tab_label(tab: &Tab) -> String {
+    let raw = if !tab.title.is_empty() {
+        tab.title.clone()
+    } else if let Some(host) = tab.url.as_ref().and_then(Url::host_str) {
+        host.to_owned()
+    } else {
+        "New Tab".to_owned()
+    };
+    let short: String = raw.chars().take(28).collect();
+    if short.is_empty() {
+        "New Tab".to_owned()
+    } else {
+        short
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
+}

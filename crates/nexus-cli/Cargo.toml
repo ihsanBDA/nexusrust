@@ -1,0 +1,49 @@
+[package]
+name = "nexus-cli"
+description = "NexusRust entrypoint, window shell and diagnostics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nexus"
+path = "src/main.rs"
+
+[features]
+# The window shell. `--no-gui` builds the diagnostics surface only, which is
+# what a headless CI machine needs.
+default = ["gui"]
+gui = [
+    "dep:eframe",
+    "dep:gtk",
+    "dep:nexus-engine",
+    "dep:nexus-privacy",
+    "dep:nexus-ui",
+    "nexus-engine/backend-wry",
+]
+
+[dependencies]
+nexus-core.workspace = true
+nexus-storage.workspace = true
+url.workspace = true
+clap.workspace = true
+thiserror.workspace = true
+
+eframe = { workspace = true, optional = true, default-features = false, features = [
+    "default_fonts",
+    "wayland",
+    "wgpu",
+    "x11",
+] }
+nexus-engine = { workspace = true, optional = true }
+nexus-privacy = { workspace = true, optional = true }
+nexus-ui = { workspace = true, optional = true }
+
+# wry drives WebKitGTK inside a GTK window, so the shell owns the GTK main
+# loop on Linux. Same versions wry links against.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "0.19", optional = true }
+
+[lints]
+workspace = true

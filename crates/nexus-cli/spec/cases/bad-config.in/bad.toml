@@ -1,0 +1,3 @@
+[privacy.proxy]
+kind = "socks5"
+url = "localhost"

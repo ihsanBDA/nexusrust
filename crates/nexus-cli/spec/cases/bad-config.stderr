@@ -1,0 +1,1 @@
+nexus: invalid config: privacy.proxy.url must be host:port, got "localhost"

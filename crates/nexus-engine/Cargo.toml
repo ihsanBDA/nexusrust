@@ -1,0 +1,28 @@
+[package]
+name = "nexus-engine"
+description = "WebView engine abstraction, user scripts, reader extraction and IPC for NexusRust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+# The platform webview backend. Off by default so `cargo check` works on a
+# machine without GTK/WebKit development headers.
+backend-wry = ["dep:wry"]
+
+[dependencies]
+nexus-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wry = { version = "0.58", optional = true, default-features = false, features = ["os-webview", "x11"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+wry = { version = "0.58", optional = true, default-features = false, features = ["os-webview"] }
+
+[lints]
+workspace = true

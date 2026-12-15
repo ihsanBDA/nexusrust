@@ -1,0 +1,19 @@
+[package]
+name = "nexus-storage"
+description = "History, bookmarks, sessions and the encrypted password vault for NexusRust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+nexus-core.workspace = true
+redb.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+url.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true
