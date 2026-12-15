@@ -138,6 +138,11 @@ fn accept_loop(
     while running.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, _peer)) => {
+                // BSD and macOS inherit O_NONBLOCK from the listening socket;
+                // an accepted connection must block to be usable.
+                if stream.set_nonblocking(false).is_err() {
+                    continue;
+                }
                 let blocked = Arc::clone(blocked);
                 let filter = Arc::clone(&filter);
                 // A thread per connection: the proxy is loopback-only, and a
@@ -414,6 +419,7 @@ fn pipe(client: TcpStream, upstream: TcpStream) {
 /// Reads up to the end of the request head.
 fn read_head(stream: &mut TcpStream) -> Option<String> {
     let _ = stream.set_read_timeout(Some(HEAD_TIMEOUT));
+    let deadline = std::time::Instant::now() + HEAD_TIMEOUT;
     let mut buffer = Vec::with_capacity(1024);
     let mut chunk = [0_u8; 2048];
     loop {
@@ -421,12 +427,20 @@ fn read_head(stream: &mut TcpStream) -> Option<String> {
             Ok(0) => return None,
             Ok(read) => read,
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            // A read timeout surfaces as `WouldBlock` once the socket's timeout
+            // expires; keep waiting until the deadline, then give up.
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                if std::time::Instant::now() >= deadline {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            }
             Err(_) => return None,
         };
         buffer.extend_from_slice(&chunk[..read]);
         if buffer.windows(4).any(|window| window == b"\r\n\r\n") {
-            let text = String::from_utf8_lossy(&buffer).into_owned();
-            return Some(text);
+            return Some(String::from_utf8_lossy(&buffer).into_owned());
         }
         if buffer.len() > MAX_HEAD {
             return None;
@@ -599,9 +613,19 @@ mod tests {
             for stream in echo.incoming() {
                 let Ok(mut stream) = stream else { return };
                 let mut buffer = [0_u8; 64];
-                if let Ok(read) = stream.read(&mut buffer) {
-                    let _ = stream.write_all(&buffer[..read]);
-                    let _ = stream.flush();
+                // Echo until the client closes. Closing after one message makes
+                // the test race the kernel: on macOS the socket can be reset
+                // before the buffered echo is read.
+                loop {
+                    match stream.read(&mut buffer) {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => {
+                            if stream.write_all(&buffer[..read]).is_err() {
+                                break;
+                            }
+                            let _ = stream.flush();
+                        }
+                    }
                 }
             }
         });
@@ -616,9 +640,19 @@ mod tests {
                 format!("CONNECT {echo_addr} HTTP/1.1\r\nHost: {echo_addr}\r\n\r\n").as_bytes(),
             )
             .expect("connect line");
-        let mut buffer = [0_u8; 256];
-        let read = stream.read(&mut buffer).expect("read establish");
-        let established = String::from_utf8_lossy(&buffer[..read]).into_owned();
+        // The establish line arrives in as many segments as the OS decides, so
+        // read the whole head before sending anything through the tunnel.
+        let mut head = Vec::new();
+        let mut chunk = [0_u8; 256];
+        loop {
+            let read = stream.read(&mut chunk).expect("read establish");
+            assert!(read > 0, "the proxy closed the tunnel while establishing");
+            head.extend_from_slice(&chunk[..read]);
+            if head.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let established = String::from_utf8_lossy(&head).into_owned();
         assert!(
             established.starts_with("HTTP/1.1 200"),
             "got: {established}"
