@@ -134,6 +134,8 @@ struct Browser {
     vault_save_open: bool,
     /// The container switcher is a panel, toggled by the toolbar.
     containers_open: bool,
+    /// Last time the sleeper looked for idle tabs.
+    last_sleep_check_ms: u64,
     status: String,
 }
 
@@ -222,6 +224,7 @@ impl Browser {
             container_store,
             containers,
             containers_open: false,
+            last_sleep_check_ms: 0,
             history,
             history_rows: Vec::new(),
             history_open: false,
@@ -775,6 +778,45 @@ impl Browser {
         self.omnibox = url.unwrap_or_default();
     }
 
+    /// Releases the platform view of every tab that has been idle long enough.
+    ///
+    /// Sleeping means "drop the process and keep the tab": the view is closed,
+    /// the tab stays in the strip with its URL, and reopening it creates a new
+    /// view that reloads the page. That is the same trade Chromium and Edge
+    /// make for discarded tabs, and it is the only way the memory target is
+    /// reachable with many tabs.
+    fn sleep_tabs(&mut self) {
+        let config = self.config.sleeping_tabs.clone();
+        if !config.enabled {
+            return;
+        }
+        let now = now_ms();
+        // Once every 10 s is enough for a 15-minute timer and costs nothing.
+        if now.saturating_sub(self.last_sleep_check_ms) < 10_000 {
+            return;
+        }
+        self.last_sleep_check_ms = now;
+        let idle = std::time::Duration::from_secs(u64::from(config.idle_minutes) * 60);
+        let candidates = self
+            .tabs
+            .suspend_candidates(now, idle, config.suspend_pinned);
+        for tab in candidates {
+            // A tab painted in a split pane is visible even when it is not the
+            // active one.
+            if self.panes.contains(&tab) {
+                continue;
+            }
+            if let Some(mut view) = self.views.remove(&tab)
+                && let Err(err) = view.close()
+            {
+                self.status = err.to_string();
+            }
+            if let Err(err) = self.tabs.mark_suspended(tab) {
+                self.status = err.to_string();
+            }
+        }
+    }
+
     // -------------------------------------------------------------- engine
 
     /// Creates the platform view for a tab if it does not exist yet.
@@ -810,6 +852,11 @@ impl Browser {
         };
         let view = self.factory.create(spec)?;
         self.views.insert(tab, view);
+        if entry.state == TabState::Suspended
+            && let Err(err) = self.tabs.mark_resumed(tab, now_ms())
+        {
+            self.status = err.to_string();
+        }
         Ok(tab)
     }
 
@@ -1598,6 +1645,7 @@ impl eframe::App for Browser {
             std::time::Duration::from_millis(200)
         });
         self.drain_host_events();
+        self.sleep_tabs();
 
         let mut actions = self.shortcuts(&ctx);
 

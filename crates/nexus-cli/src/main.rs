@@ -58,6 +58,10 @@ struct Cli {
     #[arg(long, value_name = "URL")]
     url: Option<String>,
 
+    /// Configuration file for the window. Built-in defaults when omitted.
+    #[arg(long, value_name = "FILE")]
+    config: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -105,31 +109,39 @@ fn run(cli: Cli) -> Result<(), CliError> {
             print!("{}", config.to_toml_string()?);
             Ok(())
         }
-        None if cli.no_window => headless(),
-        None => start_window(cli.url.as_deref()),
+        None if cli.no_window => headless(cli.config.as_deref()),
+        None => start_window(cli.url.as_deref(), cli.config.as_deref()),
     }
 }
 
 #[cfg(feature = "gui")]
-fn start_window(url: Option<&str>) -> Result<(), CliError> {
+fn start_window(url: Option<&str>, config_path: Option<&Path>) -> Result<(), CliError> {
     let start = match url {
         Some(raw) => Some(url::Url::parse(raw).map_err(|_| CliError::Url(raw.to_owned()))?),
         None => None,
     };
-    browser::run(Config::default(), data_dir(), start).map_err(CliError::Browser)
+    let config = match config_path {
+        Some(path) => load_config(path)?,
+        None => Config::default(),
+    };
+    config.validate()?;
+    browser::run(config, data_dir(), start).map_err(CliError::Browser)
 }
 
 #[cfg(not(feature = "gui"))]
-fn start_window(_url: Option<&str>) -> Result<(), CliError> {
+fn start_window(_url: Option<&str>, _config: Option<&Path>) -> Result<(), CliError> {
     Err(CliError::NoGui)
 }
 
 /// Startup without a window: the same session store and tab manager the window
 /// would use, so a broken profile fails here and not on a user's screen.
-fn headless() -> Result<(), CliError> {
+fn headless(config_path: Option<&Path>) -> Result<(), CliError> {
     use nexus_storage::{RedbSessionStore, SessionStore};
 
-    let config = Config::default();
+    let config = match config_path {
+        Some(path) => load_config(path)?,
+        None => Config::default(),
+    };
     config.validate()?;
     let mut tabs = TabManager::new(config.tabs.max_tabs)?;
     let directory = data_dir();

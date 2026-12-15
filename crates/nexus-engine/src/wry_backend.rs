@@ -54,9 +54,10 @@ const ENGINE_NAME: &str = "wry";
 pub fn capabilities() -> EngineCapabilities {
     EngineCapabilities {
         name: ENGINE_NAME,
-        // WebView2 and WKWebView expose request interception through wry;
-        // WebKitGTK does not, so Linux filters through the loopback proxy.
-        request_interception: cfg!(any(target_os = "windows", target_os = "macos")),
+        // No platform hook is wired yet. WebView2 and WKWebView do expose one,
+        // but until it is implemented every platform filters through the
+        // loopback proxy, and the UI must say so instead of claiming more.
+        request_interception: false,
         suspend: false,
         screenshot: false,
         partitions: true,
