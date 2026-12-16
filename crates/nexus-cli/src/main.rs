@@ -238,11 +238,18 @@ fn print_limits() {
     println!("sleep_enabled = {}", sleeping.enabled);
 }
 
-/// Profile directory: `NEXUS_DATA_DIR`, then `XDG_DATA_HOME/nexus`, then
-/// `$HOME/.local/share/nexus`, then a temporary directory.
+/// Profile directory: `NEXUS_DATA_DIR`, then the platform's user-data location
+/// (`%LOCALAPPDATA%\nexus` on Windows, `XDG_DATA_HOME/nexus` or
+/// `$HOME/.local/share/nexus` on Unix), then a temporary directory.
 fn data_dir() -> PathBuf {
     if let Some(explicit) = std::env::var_os("NEXUS_DATA_DIR") {
         return PathBuf::from(explicit);
+    }
+    // Windows keeps user data in LOCALAPPDATA. A shell without HOME used to
+    // fall through to %TEMP%, which is not a profile anyone wants to keep.
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        return PathBuf::from(local).join("nexus");
     }
     if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
         return PathBuf::from(xdg).join("nexus");
@@ -251,6 +258,13 @@ fn data_dir() -> PathBuf {
         return PathBuf::from(home)
             .join(".local")
             .join("share")
+            .join("nexus");
+    }
+    #[cfg(windows)]
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        return PathBuf::from(profile)
+            .join("AppData")
+            .join("Local")
             .join("nexus");
     }
     std::env::temp_dir().join("nexus")

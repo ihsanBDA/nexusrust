@@ -109,7 +109,9 @@ impl WebViewHost for HostBridge {
 
     fn on_download(&self, tab: TabId, url: Url) -> bool {
         self.push(HostEvent::Download { tab, url });
-        true
+        // `false` cancels the engine's own download; the manager handles it.
+        // Returning `true` made WebKit/WebView2/WKWebView save a second copy.
+        false
     }
 
     fn on_media_found(&self, _tab: TabId, _stream: nexus_engine::MediaStream) {

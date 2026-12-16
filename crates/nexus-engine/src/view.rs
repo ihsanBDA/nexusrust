@@ -136,7 +136,12 @@ pub trait WebViewHost: Send + Sync {
     fn on_title_changed(&self, view: TabId, title: String);
     /// The page asked for a new window.
     fn on_new_window(&self, view: TabId, url: Url) -> NewWindowAction;
-    /// The page started a download. Returning false cancels it.
+    /// The page started a download.
+    ///
+    /// The engine's own download is allowed only when this returns `true`.
+    /// NexusRust runs downloads through its own manager (resume, checksum,
+    /// bandwidth), so the shell queues the URL and returns `false`: otherwise
+    /// the engine writes a second copy next to the managed one.
     fn on_download(&self, view: TabId, url: Url) -> bool;
     /// The page exposed a playable stream.
     fn on_media_found(&self, view: TabId, stream: MediaStream);
