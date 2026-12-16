@@ -20,10 +20,10 @@ gui = [
     "dep:gtk",
     "dep:nexus-engine",
     "dep:nexus-ext",
-    "dep:nexus-net",
     "dep:image",
     "dep:nexus-privacy",
     "dep:nexus-ui",
+    "dep:pollster",
     "nexus-engine/backend-wry",
 ]
 
@@ -42,11 +42,11 @@ eframe = { workspace = true, optional = true, default-features = false, features
 ] }
 nexus-engine = { workspace = true, optional = true }
 nexus-ext = { workspace = true, optional = true }
-nexus-net = { workspace = true, optional = true }
+nexus-net.workspace = true
 nexus-privacy = { workspace = true, optional = true }
 nexus-ui = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
-pollster.workspace = true
+pollster = { workspace = true, optional = true }
 
 # wry drives WebKitGTK inside a GTK window, so the shell owns the GTK main
 # loop on Linux. Same versions wry links against.
