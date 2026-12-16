@@ -70,8 +70,8 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, bg: Colo
     let size = rect.width().min(rect.height());
     let origin = rect.center() - Vec2::splat(size / 2.0);
     let p = |x: f32, y: f32| origin + vec2(x * size, y * size);
-    let stroke = Stroke::new((size * 0.095).clamp(1.4, 2.0), color);
-    let thin = Stroke::new((size * 0.08).clamp(1.1, 1.6), color);
+    let stroke = Stroke::new((size * 0.105).clamp(1.6, 2.2), color);
+    let thin = Stroke::new((size * 0.09).clamp(1.3, 1.8), color);
 
     match icon {
         Icon::Back => {

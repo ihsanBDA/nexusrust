@@ -50,6 +50,13 @@ pub enum HostEvent {
         /// Shortcut name, e.g. `ctrl+t`.
         name: String,
     },
+    /// A favicon finished downloading in the background.
+    Favicon {
+        /// Host the icon belongs to.
+        host: String,
+        /// Raw icon bytes (ICO or PNG).
+        bytes: Vec<u8>,
+    },
     /// Find-in-page finished counting.
     FindResult {
         /// Owning tab.
@@ -73,6 +80,11 @@ impl HostBridge {
             events: Mutex::new(Vec::new()),
             ctx,
         }
+    }
+
+    /// Queues a favicon fetched on a worker thread.
+    pub fn push_favicon(&self, host: String, bytes: Vec<u8>) {
+        self.push(HostEvent::Favicon { host, bytes });
     }
 
     /// Takes every queued event.

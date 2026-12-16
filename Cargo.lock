@@ -2526,6 +2526,7 @@ dependencies = [
  "clap",
  "eframe",
  "gtk",
+ "image",
  "nexus-core",
  "nexus-engine",
  "nexus-ext",
@@ -2533,6 +2534,7 @@ dependencies = [
  "nexus-privacy",
  "nexus-storage",
  "nexus-ui",
+ "pollster 0.4.0",
  "thiserror 2.0.21",
  "url",
 ]

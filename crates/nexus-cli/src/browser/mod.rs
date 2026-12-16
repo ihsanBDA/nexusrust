@@ -27,7 +27,8 @@ use nexus_engine::{
 use nexus_ext::{PluginHook, PluginRuntime, WasmPlugins, load_plugins};
 use nexus_net::{
     AdblockFilter, DownloadManager, DownloadSpec, DownloadState, FilterEngine, FilteringProxy,
-    HttpDownloads, HttpsDecision, HttpsOnly, HyperClient, ProxyOptions, load_dir, load_starter,
+    HttpClient, HttpDownloads, HttpRequest, HttpsDecision, HttpsOnly, HyperClient, ProxyOptions,
+    load_dir, load_starter,
 };
 use nexus_privacy::{
     Container, ContainerStore, DefaultFingerprintPolicy, FingerprintPolicy, partition_key,
@@ -70,11 +71,21 @@ pub fn run(config: Config, data_dir: PathBuf, start_url: Option<Url>) -> Result<
     #[cfg(target_os = "linux")]
     gtk::init().map_err(|err| format!("cannot initialise GTK: {err}"))?;
 
+    let base = egui::ViewportBuilder::default()
+        .with_title("NexusRust")
+        .with_inner_size([1280.0, 800.0])
+        .with_min_inner_size([640.0, 400.0]);
+    // Safari-style chrome on macOS: content runs under a transparent title bar
+    // and the tab strip leaves room for the traffic lights.
+    #[cfg(target_os = "macos")]
+    let viewport = base
+        .with_fullsize_content_view(true)
+        .with_titlebar_shown(false)
+        .with_title_shown(false);
+    #[cfg(not(target_os = "macos"))]
+    let viewport = base;
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("NexusRust")
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([640.0, 400.0]),
+        viewport,
         ..Default::default()
     };
 
@@ -147,6 +158,14 @@ struct Browser {
     split_chooser_open: bool,
     /// Design tokens for the active colour scheme.
     theme: Theme,
+    /// egui context, kept for loading textures from callbacks.
+    ctx: egui::Context,
+    /// The browser's own HTTP client (favicons and the download manager share it).
+    http_client: Arc<dyn HttpClient>,
+    /// Decoded favicons by host.
+    favicons: HashMap<String, egui::TextureHandle>,
+    /// Hosts whose favicon fetch is already running.
+    favicon_inflight: HashSet<String>,
     /// Sandboxed WASM plugins loaded from `<profile>/plugins`.
     plugins: WasmPlugins,
     /// Why plugin loading failed, if it did.
@@ -178,6 +197,7 @@ impl Browser {
         theme.apply(&cc.egui_ctx);
 
         let host = Arc::new(HostBridge::new(cc.egui_ctx.clone()));
+        let ctx = cc.egui_ctx.clone();
         let factory = WryFactory::new(
             std::rc::Rc::new(cc.embedded_views().clone()),
             data_dir.join("engine"),
@@ -186,11 +206,11 @@ impl Browser {
         let history = RedbHistoryStore::open(data_dir.join("history.redb"))?;
         let bookmarks = RedbBookmarkStore::open(data_dir.join("bookmarks.redb"))?;
         let vault = EncryptedVault::in_profile(data_dir);
-        let download_client = Arc::new(
+        let http_client: Arc<dyn HttpClient> = Arc::new(
             HyperClient::new().map_err(|err| format!("cannot start the HTTP client: {err}"))?,
         );
         let downloads = Arc::new(HttpDownloads::open(
-            download_client,
+            Arc::clone(&http_client),
             data_dir.join("downloads.json"),
         ));
         let download_dir = config
@@ -270,6 +290,10 @@ impl Browser {
             containers_open: false,
             split_chooser_open: false,
             theme,
+            ctx,
+            http_client,
+            favicons: HashMap::new(),
+            favicon_inflight: HashSet::new(),
             plugins,
             plugin_problem,
             hover_hint: None,
@@ -802,6 +826,50 @@ impl Browser {
             }
         );
         self.note(message);
+    }
+
+    /// Fetches `/favicon.ico` for the tab's host once. The download runs on a
+    /// short-lived thread; the decoded texture is installed when the bytes come
+    /// back through the host bridge. Failures leave the monogram in place.
+    fn request_favicon(&mut self, tab: TabId) {
+        let Some(entry) = self.tabs.get(tab) else {
+            return;
+        };
+        let Some(url) = entry.url.clone() else {
+            return;
+        };
+        if !matches!(url.scheme(), "http" | "https") {
+            return;
+        }
+        let Some(host) = url.host_str().map(str::to_owned) else {
+            return;
+        };
+        if self.favicons.contains_key(&host) || self.favicon_inflight.contains(&host) {
+            return;
+        }
+        let Ok(icon_url) = url.join("/favicon.ico") else {
+            return;
+        };
+        self.favicon_inflight.insert(host.clone());
+        let client = Arc::clone(&self.http_client);
+        let bridge = Arc::clone(&self.host);
+        let _ = std::thread::Builder::new()
+            .name("nexus-favicon".to_owned())
+            .spawn(move || {
+                let mut request = HttpRequest::get(icon_url);
+                request.headers.push((
+                    "accept".to_owned(),
+                    "image/ico,image/png,image/*".to_owned(),
+                ));
+                let bytes = match pollster::block_on(client.send(request)) {
+                    Ok(response) if response.is_success() && response.body.len() <= 512 * 1024 => {
+                        response.body
+                    }
+                    _ => Vec::new(),
+                };
+                // Always answer, so the host stops waiting for this host name.
+                bridge.push_favicon(host, bytes);
+            });
     }
 
     /// Hands a finished page to every loaded plugin through the OnPageLoad
@@ -1631,6 +1699,22 @@ impl Browser {
                 }
                 HostEvent::Download { tab, url } => self.start_download(tab, url),
                 HostEvent::Shortcut { name, .. } => self.handle_shortcut(&name),
+                HostEvent::Favicon { host, bytes } => {
+                    self.favicon_inflight.remove(&host);
+                    if let Ok(image) = image::load_from_memory(&bytes) {
+                        let small = image
+                            .resize_exact(16, 16, image::imageops::FilterType::Triangle)
+                            .to_rgba8();
+                        let color =
+                            egui::ColorImage::from_rgba_unmultiplied([16, 16], small.as_raw());
+                        let texture = self.ctx.load_texture(
+                            format!("favicon:{host}"),
+                            color,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        self.favicons.insert(host, texture);
+                    }
+                }
                 HostEvent::FindResult { matches, .. } => self.find_matches = Some(matches),
             }
         }
@@ -1669,6 +1753,7 @@ impl Browser {
                 self.record_visit(tab);
                 self.autofill(tab);
                 self.notify_plugins(tab);
+                self.request_favicon(tab);
             }
             LoadEvent::Failed { url, message } => {
                 self.loading.remove(&tab);
@@ -2003,6 +2088,11 @@ impl Browser {
         let active = self.tabs.active();
         let vertical = self.config.tabs.layout == TabLayout::Vertical;
         let tabs: Vec<Tab> = self.tabs.tabs().to_vec();
+        #[cfg(target_os = "macos")]
+        {
+            // Room for the native traffic lights in the transparent title bar.
+            ui.add_space(26.0);
+        }
         if vertical {
             ui.add_space(2.0);
         }
@@ -2022,6 +2112,8 @@ impl Browser {
             } else {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
+                    #[cfg(target_os = "macos")]
+                    ui.add_space(66.0);
                     for tab in &tabs {
                         self.tab_row(ui, tab, active, actions);
                     }
@@ -2110,15 +2202,24 @@ impl Browser {
             );
         } else {
             let host = tab.url.as_ref().and_then(Url::host_str).unwrap_or("");
-            let (letter, tint) = monogram(host, theme);
-            painter.rect_filled(favicon, 4.0, tint);
-            painter.text(
-                favicon.center(),
-                egui::Align2::CENTER_CENTER,
-                letter,
-                egui::FontId::proportional(10.0),
-                egui::Color32::from_white_alpha(235),
-            );
+            if let Some(texture) = self.favicons.get(host) {
+                painter.image(
+                    texture.id(),
+                    favicon.shrink(1.0),
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
+            } else {
+                let (letter, tint) = monogram(host, theme);
+                painter.rect_filled(favicon, 4.0, tint);
+                painter.text(
+                    favicon.center(),
+                    egui::Align2::CENTER_CENTER,
+                    letter,
+                    egui::FontId::proportional(10.0),
+                    egui::Color32::from_white_alpha(235),
+                );
+            }
         }
 
         // Title, truncated with an ellipsis that fits the tab.
@@ -2990,8 +3091,12 @@ impl Browser {
 }
 
 impl eframe::App for Browser {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(target_os = "macos")]
+        frame.set_traffic_lights_position(&ctx, egui::Rangef::new(0.0, 30.0), 14.0);
+        #[cfg(not(target_os = "macos"))]
+        let _ = &frame;
         self.hover_hint = None;
         if let Some(until) = self.status_until
             && std::time::Instant::now() >= until
