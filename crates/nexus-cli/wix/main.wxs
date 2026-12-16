@@ -144,7 +144,7 @@
                     Target='[#exe0]'
                     WorkingDirectory='Bin'/>
                 <RegistryValue
-                    Root='HKLM'
+                    Root='HKCU'
                     Key='Software\NexusRust'
                     Name='StartMenuShortcut'
                     Type='integer'
@@ -162,7 +162,7 @@
                     Target='[#exe0]'
                     WorkingDirectory='Bin'/>
                 <RegistryValue
-                    Root='HKLM'
+                    Root='HKCU'
                     Key='Software\NexusRust'
                     Name='DesktopShortcut'
                     Type='integer'

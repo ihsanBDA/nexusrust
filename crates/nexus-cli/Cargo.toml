@@ -50,6 +50,9 @@ pollster = { workspace = true, optional = true }
 
 # wry drives WebKitGTK inside a GTK window, so the shell owns the GTK main
 # loop on Linux. Same versions wry links against.
+[target.'cfg(target_os = "windows")'.build-dependencies]
+winresource = "0.1"
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
