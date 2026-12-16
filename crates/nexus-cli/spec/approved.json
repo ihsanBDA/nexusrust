@@ -1,0 +1,17 @@
+{
+  "schema": "rust-anything/spec-approved@1",
+  "cases": {
+    "bad-config": {
+      "hash": "40e2e6866b786ac7f5596b45092060652b4d067d9a8e8d21f7a1e81323bcbc3b",
+      "at": "2026-12-16T10:26:42Z"
+    },
+    "config-defaults": {
+      "hash": "eb2077a405e9c59075b6ba265aa296cb9bab65535b78d6d480d6008f2c439a8c",
+      "at": "2026-12-16T10:26:42Z"
+    },
+    "limits": {
+      "hash": "e2bf24b5e6d328fb23cadf9c0cfe27f94e0d57827421a80351192c100ae52b23",
+      "at": "2026-12-16T10:26:42Z"
+    }
+  }
+}
