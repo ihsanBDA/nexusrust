@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 nexus-core.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 wasmi.workspace = true

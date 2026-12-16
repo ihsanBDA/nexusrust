@@ -1,0 +1,16 @@
+== Downloads dir ==
+total 2048
+drwxr-xr-x  3 defortz  staff       96 Dec 16 10:14 .
+drwxr-xr-x  8 defortz  staff      256 Dec 16 10:06 ..
+-rw-r--r--  1 defortz  staff  1048576 Dec 16 10:14 blob.bin
+== size ==
+1048576
+== sha256 ==
+631b84027d6b9e52b539c4e8373622d23032dfadc64d60af87339c9037e4f769  /Users/defortz/.local/share/nexus/Downloads/blob.bin
+== origin Range behavior ==
+HTTP/1.1 200 OK
+Content-Type: application/octet-stream
+Content-Disposition: attachment; filename=blob.bin
+Content-Length: 1048576
+Accept-Ranges: bytes
+

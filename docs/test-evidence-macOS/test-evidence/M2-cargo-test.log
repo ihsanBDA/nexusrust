@@ -1,0 +1,103 @@
+   Compiling nexus-net v0.1.0 (/Users/defortz/NexusRust/crates/nexus-net)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.03s
+     Running unittests src/main.rs (target/debug/build/nexus-cli/dff2535987d0c1f5/out/nexus-dff2535987d0c1f5)
+
+running 7 tests
+test browser::tests::the_fill_script_quotes_what_it_embeds ... ok
+test browser::tests::only_real_pages_are_recorded ... ok
+test browser::tests::origin_drops_the_path_and_query ... ok
+test tests::no_window_without_a_subcommand_is_headless ... ok
+test tests::url_flag_is_parsed ... ok
+test tests::doctor_accepts_a_config_path ... ok
+test tests::limits_subcommand_parses ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/nexus-core/9b5e4588b802acc5/out/nexus_core-9b5e4588b802acc5)
+
+running 31 tests
+test clock::tests::system_clock_does_not_go_backwards ... ok
+test config::tests::defaults_are_valid ... ok
+test event::tests::every_listener_sees_every_event ... ok
+test config::tests::unknown_key_is_rejected_not_ignored ... ok
+test config::tests::out_of_range_zoom_is_rejected ... ok
+test config::tests::zero_segments_is_rejected ... ok
+test config::tests::proxy_without_port_is_rejected ... ok
+test ids::tests::allocator_reports_exhaustion_instead_of_wrapping ... ok
+test ids::tests::display_and_parse_round_trip ... ok
+test event::tests::listener_added_later_misses_earlier_events ... ok
+test config::tests::defaults_survive_a_toml_round_trip ... ok
+test ids::tests::parse_rejects_non_numeric_suffix ... ok
+test ids::tests::parse_rejects_wrong_prefix ... ok
+test profile::tests::empty_name_is_rejected ... ok
+test profile::tests::malformed_accent_is_rejected ... ok
+test profile::tests::name_is_trimmed ... ok
+test profile::tests::oversized_name_is_rejected ... ok
+test tab::tests::active_tab_cannot_be_marked_suspended ... ok
+test tab::tests::capacity_is_enforced ... ok
+test tab::tests::closing_an_unknown_tab_is_an_error ... ok
+test tab::tests::closing_the_active_tab_activates_its_neighbour ... ok
+test tab::tests::closing_the_last_tab_leaves_no_active_tab ... ok
+test tab::tests::hostless_tabs_do_not_merge_into_one_island ... ok
+test tab::tests::moving_a_tab_clamps_to_the_end ... ok
+test tab::tests::opening_activates_the_new_tab_and_backgrounds_the_old ... ok
+test tab::tests::pinned_and_audible_tabs_are_not_suspended ... ok
+test tab::tests::resuming_returns_a_tab_to_background ... ok
+test tab::tests::islands_group_adjacent_same_host_tabs ... ok
+test tab::tests::zero_capacity_is_rejected ... ok
+test tab::tests::only_idle_background_tabs_are_suspend_candidates ... ok
+test tab::tests::suspended_tab_is_not_a_candidate_twice ... ok
+
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/nexus-engine/cf1bad9aaea98069/out/nexus_engine-cf1bad9aaea98069)
+
+running 9 tests
+test view::tests::zero_width_or_height_is_empty ... ok
+test wry_backend::tests::bounds_map_to_physical_pixels ... ok
+test wry_backend::tests::empty_bounds_still_produce_a_usable_window ... ok
+test wry_backend::tests::style_script_embeds_the_stylesheet_as_json ... ok
+test wry_backend::tests::script_helpers_escape_their_input ... ok
+test script::tests::exact_pattern_requires_exact_url ... ok
+test script::tests::prefix_glob_matches ... ok
+test script::tests::empty_matches_apply_everywhere ... ok
+test script::tests::host_glob_matches_any_path ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/nexus-ext/2422d637292143a4/out/nexus_ext-2422d637292143a4)
+
+running 11 tests
+test manifest::tests::uppercase_id_is_rejected ... ok
+test manifest::tests::missing_permission_is_an_error ... ok
+test manifest::tests::zero_hash_is_rejected ... ok
+test manifest::tests::permissions_are_sorted_and_deduplicated ... ok
+test manifest::tests::valid_manifest_is_accepted ... ok
+test wasm::tests::hook_ids_are_stable ... ok
+test manifest::tests::bad_version_is_rejected ... ok
+test wasm::tests::a_bad_digest_is_refused ... ok
+test wasm::tests::a_module_with_imports_does_not_load ... FAILED
+test wasm::tests::a_plugin_round_trips_a_payload ... FAILED
+test wasm::tests::unload_forgets_the_plugin ... ok
+
+failures:
+
+---- wasm::tests::a_module_with_imports_does_not_load stdout ----
+
+thread 'wasm::tests::a_module_with_imports_does_not_load' (17783182) panicked at crates/nexus-ext/src/wasm.rs:301:9:
+assertion failed: matches!(plugins.load(manifest(&wasm, digest)), Err(ExtError::Runtime(_)))
+
+---- wasm::tests::a_plugin_round_trips_a_payload stdout ----
+
+thread 'wasm::tests::a_plugin_round_trips_a_payload' (17783183) panicked at crates/nexus-ext/src/wasm.rs:277:56:
+load: Integrity("/var/folders/5h/8zfp_7sd5tb_gtc9ttq22wdc0000gn/T/nexus-plugin-37942-1797382358076146000.wasm does not match its manifest digest")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    wasm::tests::a_module_with_imports_does_not_load
+    wasm::tests::a_plugin_round_trips_a_payload
+
+test result: FAILED. 9 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p nexus-ext --lib`

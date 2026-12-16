@@ -1,0 +1,6 @@
+[tabs]
+restore_session = false
+[downloads]
+segments = 8
+[limits]
+download_kbps = 256

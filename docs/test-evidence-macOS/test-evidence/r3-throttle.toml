@@ -1,0 +1,4 @@
+[tabs]
+restore_session = false
+[limits]
+download_kbps = 64

@@ -24,6 +24,7 @@ use nexus_engine::{
     EngineError, FindOptions, LoadEvent, ViewBounds, ViewSpec, WebViewBackend, WebViewFactory,
     WryFactory,
 };
+use nexus_ext::{PluginHook, PluginRuntime, WasmPlugins, load_plugins};
 use nexus_net::{
     AdblockFilter, DownloadManager, DownloadSpec, DownloadState, FilterEngine, FilteringProxy,
     HttpDownloads, HttpsDecision, HttpsOnly, HyperClient, ProxyOptions, load_dir, load_starter,
@@ -123,6 +124,7 @@ struct Browser {
     history: RedbHistoryStore,
     /// Recent visits, loaded when the history panel opens.
     history_rows: Vec<Visit>,
+    history_query: String,
     history_open: bool,
     bookmarks: RedbBookmarkStore,
     bookmark_rows: Vec<Bookmark>,
@@ -145,6 +147,10 @@ struct Browser {
     split_chooser_open: bool,
     /// Design tokens for the active colour scheme.
     theme: Theme,
+    /// Sandboxed WASM plugins loaded from `<profile>/plugins`.
+    plugins: WasmPlugins,
+    /// Why plugin loading failed, if it did.
+    plugin_problem: Option<String>,
     /// Short hint for the control under the pointer; shown in the status bar
     /// because a floating tooltip would be hidden behind the native view.
     hover_hint: Option<String>,
@@ -207,6 +213,10 @@ impl Browser {
             filter_problem = Some(err.to_string());
         }
         let filter = Arc::new(adblock);
+        let mut plugins = WasmPlugins::new();
+        let plugin_problem = load_plugins(&mut plugins, &data_dir.join("plugins"))
+            .err()
+            .map(|err| err.to_string());
         let container_store = JsonContainerStore::in_profile(data_dir);
         let containers = match container_store.list() {
             Ok(containers) => containers,
@@ -260,6 +270,8 @@ impl Browser {
             containers_open: false,
             split_chooser_open: false,
             theme,
+            plugins,
+            plugin_problem,
             hover_hint: None,
             status_until: None,
             suggestion_index: None,
@@ -267,6 +279,7 @@ impl Browser {
             last_sleep_check_ms: 0,
             history,
             history_rows: Vec::new(),
+            history_query: String::new(),
             history_open: false,
             bookmarks,
             bookmark_rows: Vec::new(),
@@ -411,7 +424,9 @@ impl Browser {
     }
 
     fn refresh_history(&mut self) {
+        let text = self.history_query.trim();
         let query = HistoryQuery {
+            text: (!text.is_empty()).then(|| text.to_owned()),
             limit: 50,
             ..HistoryQuery::default()
         };
@@ -426,6 +441,7 @@ impl Browser {
         let mut chosen = None;
         let mut close = false;
         let mut clear = false;
+        let mut search_changed = false;
         ui.horizontal(|ui| {
             ui.add_space(6.0);
             ui.label(
@@ -439,6 +455,14 @@ impl Browser {
                     .size(11.5)
                     .color(theme.text_muted),
             );
+            let search = ui.add(
+                egui::TextEdit::singleline(&mut self.history_query)
+                    .hint_text(egui::RichText::new("Search history").color(theme.text_muted))
+                    .desired_width(200.0),
+            );
+            if search.changed() {
+                search_changed = true;
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(4.0);
                 if ui.button("Close").clicked() {
@@ -449,11 +473,19 @@ impl Browser {
                 }
             });
         });
+        if search_changed {
+            self.refresh_history();
+        }
         if self.history_rows.is_empty() {
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
+                let message = if self.history_query.trim().is_empty() {
+                    "No visits yet. Pages you open appear here."
+                } else {
+                    "No visits match that search."
+                };
                 ui.label(
-                    egui::RichText::new("No visits yet. Pages you open appear here.")
+                    egui::RichText::new(message)
                         .size(12.0)
                         .color(theme.text_muted),
                 );
@@ -464,7 +496,21 @@ impl Browser {
                 .id_salt("nexus-history")
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
+                    let now = now_ms();
+                    let mut bucket = "";
                     for visit in &self.history_rows {
+                        let group = history_bucket(visit.visited_ms, now);
+                        if group != bucket {
+                            bucket = group;
+                            ui.horizontal(|ui| {
+                                ui.add_space(8.0);
+                                ui.label(
+                                    egui::RichText::new(group)
+                                        .size(11.0)
+                                        .color(theme.text_muted),
+                                );
+                            });
+                        }
                         let title = if visit.title.is_empty() {
                             visit.url.as_str()
                         } else {
@@ -756,6 +802,36 @@ impl Browser {
             }
         );
         self.note(message);
+    }
+
+    /// Hands a finished page to every loaded plugin through the OnPageLoad
+    /// hook. The reply is not used yet; a plugin that traps is reported in the
+    /// status bar instead of failing silently.
+    fn notify_plugins(&mut self, tab: TabId) {
+        if self.plugins.list().is_empty() {
+            return;
+        }
+        let Some(entry) = self.tabs.get(tab) else {
+            return;
+        };
+        let Some(url) = entry.url.clone() else {
+            return;
+        };
+        let payload = format!(
+            "{{\"url\":{},\"title\":{}}}",
+            js_quote(url.as_str()),
+            js_quote(&entry.title)
+        );
+        let ids: Vec<nexus_core::PluginId> =
+            self.plugins.list().iter().map(|info| info.id).collect();
+        for id in ids {
+            if let Err(err) = self
+                .plugins
+                .call(id, PluginHook::OnPageLoad, payload.as_bytes())
+            {
+                self.status = err.to_string();
+            }
+        }
     }
 
     /// `:clear`: removes history and the saved session. Bookmarks, the vault and
@@ -1450,8 +1526,18 @@ impl Browser {
                 );
             }
             Ok(OmniboxInput::Command(OmniboxCommand::Extensions)) => {
-                self.status =
-                    "extensions: 0 loaded (WASM runtime present; loader not wired)".to_owned();
+                let loaded = self.plugins.list();
+                self.status = if let Some(problem) = &self.plugin_problem {
+                    format!("plugins: {problem}")
+                } else if loaded.is_empty() {
+                    "extensions: 0 loaded (drop WASM plugins in <profile>/plugins)".to_owned()
+                } else {
+                    let names: Vec<String> = loaded
+                        .iter()
+                        .map(|info| format!("{} {}", info.name, info.version))
+                        .collect();
+                    format!("extensions: {}", names.join(", "))
+                };
             }
             Ok(OmniboxInput::Command(OmniboxCommand::Settings)) => {
                 self.status = format!(
@@ -1582,6 +1668,7 @@ impl Browser {
                 self.save_session();
                 self.record_visit(tab);
                 self.autofill(tab);
+                self.notify_plugins(tab);
             }
             LoadEvent::Failed { url, message } => {
                 self.loading.remove(&tab);
@@ -3295,6 +3382,16 @@ fn now_ms() -> u64 {
         })
 }
 
+/// History section label: Today, Yesterday or Earlier.
+fn history_bucket(visited_ms: u64, now_ms: u64) -> &'static str {
+    let age_hours = now_ms.saturating_sub(visited_ms) / 3_600_000;
+    match age_hours {
+        0..=23 => "Today",
+        24..=47 => "Yesterday",
+        _ => "Earlier",
+    }
+}
+
 /// `HH:MM` local-ish time for a history row, or the date for older visits.
 fn short_time(visited_ms: u64) -> String {
     let now = now_ms();
@@ -3348,6 +3445,23 @@ mod tests {
         assert!(script.contains(r#""p\\w\u003c/script\u003e""#), "{script}");
         assert!(script.contains("dispatchEvent"));
         assert!(!script.contains("</script>"));
+    }
+
+    #[test]
+    fn chrome_helpers_behave() {
+        assert_eq!(fit_title("NexusRust browser", 8), "NexusRu…");
+        assert_eq!(fit_title("short", 8), "short");
+        assert_eq!(human_speed(512), "512 B/s");
+        assert_eq!(human_speed(2048), "2 KiB/s");
+        assert_eq!(human_speed(3 * 1024 * 1024), "3.0 MiB/s");
+        let now = 100_000_000_000u64;
+        assert_eq!(history_bucket(now - 3_600_000, now), "Today");
+        assert_eq!(history_bucket(now - 30 * 3_600_000, now), "Yesterday");
+        assert_eq!(history_bucket(now - 100 * 3_600_000, now), "Earlier");
+        let command = Suggestion::new(SuggestionKind::Command, ":history", "Visit history");
+        assert_eq!(suggestion_input(&command), ":history");
+        let page = Suggestion::new(SuggestionKind::OpenTab, "Example", "https://example.com/");
+        assert_eq!(suggestion_input(&page), "https://example.com/");
     }
 
     #[test]

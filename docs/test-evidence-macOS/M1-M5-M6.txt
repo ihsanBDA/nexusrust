@@ -1,0 +1,14 @@
+== M1 ==
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+exit=0
+== M6 ==
+target/release/nexus: Mach-O 64-bit executable arm64
+== M5 (before) ==
+-rw-r--r--  1 defortz  staff  69632 Dec 16 02:20 /Users/defortz/.local/share/nexus/session.redb
+== profile dir ==
+total 424
+drwxr-xr-x  5 defortz  staff    160 Dec 16 00:39 .
+drwxr-xr-x  6 defortz  staff    192 Dec 16 00:21 ..
+-rw-r--r--  1 defortz  staff  73728 Dec 16 02:20 bookmarks.redb
+-rw-r--r--  1 defortz  staff  73728 Dec 16 02:20 history.redb
+-rw-r--r--  1 defortz  staff  69632 Dec 16 02:20 session.redb

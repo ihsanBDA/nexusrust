@@ -1,0 +1,6 @@
+[tabs]
+restore_session = false
+
+[lite_mode]
+enabled = true
+text_only = true

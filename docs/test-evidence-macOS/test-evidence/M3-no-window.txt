@@ -1,0 +1,7 @@
+== M3 exact: ./target/release/nexus --no-window ==
+window: skipped (--no-window)
+profile: /Users/defortz/.local/share/nexus
+config: ok
+tabs restored: 5
+filters: 1 lists, 49 rules
+exit=0

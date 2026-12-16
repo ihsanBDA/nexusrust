@@ -1,0 +1,3 @@
+size=1048576
+631b84027d6b9e52b539c4e8373622d23032dfadc64d60af87339c9037e4f769  /Users/defortz/.local/share/nexus/Downloads/blob.bin
+expected 631b84027d6b9e52b539c4e8373622d23032dfadc64d60af87339c9037e4f769

@@ -1,0 +1,10 @@
+== M4 exact: ./target/release/nexus doctor ==
+NexusRust 0.1.0
+target: aarch64-macos
+
+config: ok
+telemetry: none (not implemented, by design)
+engine: WKWebView
+request interception: loopback proxy
+crates: core, net, storage, privacy, engine, ui, ext
+exit=0

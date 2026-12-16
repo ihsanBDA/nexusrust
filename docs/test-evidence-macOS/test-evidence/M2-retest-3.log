@@ -1,0 +1,292 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s
+     Running unittests src/main.rs (target/debug/build/nexus-cli/d96a977ad9b73728/out/nexus-d96a977ad9b73728)
+
+running 7 tests
+test browser::tests::origin_drops_the_path_and_query ... ok
+test browser::tests::only_real_pages_are_recorded ... ok
+test browser::tests::the_fill_script_quotes_what_it_embeds ... ok
+test tests::no_window_without_a_subcommand_is_headless ... ok
+test tests::limits_subcommand_parses ... ok
+test tests::doctor_accepts_a_config_path ... ok
+test tests::url_flag_is_parsed ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/nexus-core/9b5e4588b802acc5/out/nexus_core-9b5e4588b802acc5)
+
+running 33 tests
+test clock::tests::system_clock_does_not_go_backwards ... ok
+test config::tests::defaults_are_valid ... ok
+test config::tests::out_of_range_zoom_is_rejected ... ok
+test config::tests::proxy_without_port_is_rejected ... ok
+test config::tests::unknown_key_is_rejected_not_ignored ... ok
+test config::tests::zero_segments_is_rejected ... ok
+test event::tests::every_listener_sees_every_event ... ok
+test event::tests::listener_added_later_misses_earlier_events ... ok
+test ids::tests::allocator_reports_exhaustion_instead_of_wrapping ... ok
+test ids::tests::display_and_parse_round_trip ... ok
+test ids::tests::parse_rejects_non_numeric_suffix ... ok
+test ids::tests::parse_rejects_wrong_prefix ... ok
+test policy::local_host_tests::local_and_private_hosts_are_recognised ... ok
+test policy::local_host_tests::public_hosts_are_not_local ... ok
+test profile::tests::empty_name_is_rejected ... ok
+test profile::tests::malformed_accent_is_rejected ... ok
+test config::tests::defaults_survive_a_toml_round_trip ... ok
+test profile::tests::name_is_trimmed ... ok
+test profile::tests::oversized_name_is_rejected ... ok
+test tab::tests::active_tab_cannot_be_marked_suspended ... ok
+test tab::tests::capacity_is_enforced ... ok
+test tab::tests::closing_an_unknown_tab_is_an_error ... ok
+test tab::tests::closing_the_active_tab_activates_its_neighbour ... ok
+test tab::tests::closing_the_last_tab_leaves_no_active_tab ... ok
+test tab::tests::hostless_tabs_do_not_merge_into_one_island ... ok
+test tab::tests::moving_a_tab_clamps_to_the_end ... ok
+test tab::tests::only_idle_background_tabs_are_suspend_candidates ... ok
+test tab::tests::islands_group_adjacent_same_host_tabs ... ok
+test tab::tests::opening_activates_the_new_tab_and_backgrounds_the_old ... ok
+test tab::tests::pinned_and_audible_tabs_are_not_suspended ... ok
+test tab::tests::resuming_returns_a_tab_to_background ... ok
+test tab::tests::suspended_tab_is_not_a_candidate_twice ... ok
+test tab::tests::zero_capacity_is_rejected ... ok
+
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/nexus-engine/89e182421f2b0985/out/nexus_engine-89e182421f2b0985)
+
+running 9 tests
+test script::tests::empty_matches_apply_everywhere ... ok
+test script::tests::prefix_glob_matches ... ok
+test view::tests::zero_width_or_height_is_empty ... ok
+test wry_backend::tests::bounds_map_to_physical_pixels ... ok
+test script::tests::host_glob_matches_any_path ... ok
+test script::tests::exact_pattern_requires_exact_url ... ok
+test wry_backend::tests::empty_bounds_still_produce_a_usable_window ... ok
+test wry_backend::tests::script_helpers_escape_their_input ... ok
+test wry_backend::tests::style_script_embeds_the_stylesheet_as_json ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/nexus-ext/2422d637292143a4/out/nexus_ext-2422d637292143a4)
+
+running 11 tests
+test manifest::tests::uppercase_id_is_rejected ... ok
+test manifest::tests::missing_permission_is_an_error ... ok
+test manifest::tests::valid_manifest_is_accepted ... ok
+test manifest::tests::permissions_are_sorted_and_deduplicated ... ok
+test manifest::tests::bad_version_is_rejected ... ok
+test manifest::tests::zero_hash_is_rejected ... ok
+test wasm::tests::hook_ids_are_stable ... ok
+test wasm::tests::a_bad_digest_is_refused ... ok
+test wasm::tests::a_module_with_imports_does_not_load ... ok
+test wasm::tests::a_plugin_round_trips_a_payload ... ok
+test wasm::tests::unload_forgets_the_plugin ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/nexus-net/e29b0f6238375095/out/nexus_net-e29b0f6238375095)
+
+running 50 tests
+test adblock::tests::a_nameless_list_is_refused ... ok
+test adblock::tests::an_exception_rule_wins ... ok
+test adblock::tests::removing_a_list_unblocks_and_an_empty_list_is_a_removal ... ok
+test adblock::tests::allows_an_unlisted_host ... ok
+test adblock::tests::rules_and_lists_are_counted ... ok
+test adblock::tests::blocks_a_listed_host ... ok
+test adblock::tests::a_third_party_rule_needs_a_different_initiator ... ok
+test download_manager::tests::cancel_removes_the_partial_file ... ok
+test download_manager::tests::only_http_urls_are_accepted ... ok
+test adblock::tests::urls_without_a_host_are_never_blocked ... ok
+test https::tests::http_is_upgraded_and_default_port_dropped ... ok
+test https::tests::https_is_allowed_untouched ... ok
+test https::tests::internal_schemes_are_allowed ... ok
+test https::tests::javascript_scheme_is_blocked ... ok
+test https::tests::non_default_port_is_preserved ... ok
+test https::tests::navigation_keeps_loopback_on_plain_http ... ok
+test https::tests::websocket_is_upgraded ... ok
+test hyper_client::tests::a_non_http_scheme_is_refused ... ok
+test hyper_client::tests::a_proxy_request_is_refused_instead_of_dialled_directly ... ok
+test hyper_client::tests::a_get_round_trips_through_the_client ... ok
+test lists::tests::a_missing_directory_is_not_an_error ... ok
+test hyper_client::tests::a_range_header_reaches_the_origin ... ok
+test lists::tests::directory_lists_are_loaded_and_block ... ok
+test lite::tests::disabled_allows_everything ... ok
+test lite::tests::text_only_blocks_images_media_and_fonts ... ok
+test lists::tests::the_starter_list_blocks_known_ad_hosts ... ok
+test lite::tests::text_only_blocks_third_party_scripts ... ok
+test lite::tests::text_only_keeps_documents_stylesheets_and_first_party_scripts ... ok
+test lite::tests::third_party_fonts_are_dropped_without_text_only ... ok
+test download_manager::tests::pausing_a_finished_download_is_an_invalid_transition ... ok
+test download_manager::tests::downloads_a_file_in_segments ... ok
+test proxy_server::tests::host_and_port_parsing_handles_ipv6 ... ok
+test proxy_server::tests::a_malformed_head_is_rejected ... ok
+test download_manager::tests::resumes_from_the_partial_file ... ok
+test proxy_server::tests::forwards_an_absolute_request_to_the_origin ... ok
+test proxy_server::tests::resource_kind_follows_the_extension ... ok
+test proxy_server::tests::https_only_leaves_loopback_alone ... ok
+test rate::tests::burst_within_capacity_is_immediate ... ok
+test rate::tests::over_capacity_reports_the_wait ... ok
+test rate::tests::refill_after_wait_allows_the_transfer ... ok
+test rate::tests::set_rate_zero_disables_the_limiter ... ok
+test rate::tests::zero_rate_is_unlimited ... ok
+test request::tests::different_host_is_third_party ... ok
+test request::tests::no_initiator_is_never_third_party ... ok
+test request::tests::same_host_is_first_party ... ok
+test proxy_server::tests::refuses_a_blocked_connect_before_tunnelling ... ok
+test proxy_server::tests::https_only_upgrades_a_plain_request ... ok
+test proxy_server::tests::refuses_a_blocked_absolute_request ... ok
+test download_manager::tests::verifies_the_digest_before_moving_the_file ... ok
+test proxy_server::tests::tunnels_an_allowed_connect ... ok
+
+test result: ok. 50 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running unittests src/lib.rs (target/debug/build/nexus-privacy/bb57f3e8a7b0aac1/out/nexus_privacy-bb57f3e8a7b0aac1)
+
+running 19 tests
+test container::tests::bad_colour_is_rejected ... ok
+test cookie::tests::blocking_third_party_cookies_returns_none ... ok
+test container::tests::name_is_trimmed_and_colour_lowercased ... ok
+test container::tests::empty_name_is_rejected ... ok
+test cookie::tests::first_party_cookie_goes_to_the_site_jar ... ok
+test cookie::tests::unpartitioned_policy_stores_third_party_in_the_site_jar ... ok
+test cookie::tests::third_party_cookie_is_partitioned_by_top_level_site ... ok
+test default_fingerprint::tests::a_container_keeps_one_identity ... ok
+test default_fingerprint::tests::containers_get_different_identities ... ok
+test default_fingerprint::tests::strings_are_quoted_for_javascript ... ok
+test default_fingerprint::tests::the_script_carries_every_patched_surface ... ok
+test fingerprint::tests::seed_differs_between_containers_and_profiles ... ok
+test fingerprint::tests::seed_is_stable_for_a_container ... ok
+test default_fingerprint::tests::the_script_is_deterministic ... ok
+test partition::tests::containers_never_share_a_partition ... ok
+test partition::tests::private_partition_never_collides_with_a_persistent_one ... ok
+test fingerprint::tests::seed_is_never_zero ... ok
+test partition::tests::profiles_never_share_a_partition ... ok
+test partition::tests::same_container_and_profile_gives_the_same_key ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/nexus-storage/a880ebe5c619a27d/out/nexus_storage-a880ebe5c619a27d)
+
+running 37 tests
+test containers::tests::missing_file_is_an_empty_list ... ok
+test encrypted_vault::tests::a_locked_vault_refuses_every_read ... ok
+test containers::tests::a_corrupt_document_is_reported_not_ignored ... ok
+test encrypted_vault::tests::an_empty_master_password_is_refused ... ok
+test containers::tests::upsert_replaces_in_place ... ok
+test containers::tests::containers_survive_a_reopen_and_keep_their_order ... ok
+test containers::tests::delete_removes_one_and_unknown_ids_are_harmless ... ok
+test encrypted_vault::tests::list_has_no_secrets_and_delete_removes_one ... ok
+test redb_bookmarks::tests::a_folder_cannot_move_into_its_own_subtree ... ok
+test redb_bookmarks::tests::a_link_only_moves_into_a_folder ... ok
+test encrypted_vault::tests::lock_forgets_the_key ... ok
+test redb_bookmarks::tests::create_assigns_increasing_positions ... ok
+test redb_bookmarks::tests::deleting_a_folder_takes_its_subtree ... ok
+test redb_bookmarks::tests::move_reparents_and_renumbers ... ok
+test redb_bookmarks::tests::folders_nest_and_children_are_ordered ... ok
+test redb_bookmarks::tests::search_matches_title_url_and_normalised_tags ... ok
+test redb_bookmarks::tests::update_keeps_parent_and_position ... ok
+test encrypted_vault::tests::put_replaces_an_existing_id_without_growing_the_list ... ok
+test redb_history::tests::container_and_time_filters_apply ... ok
+test redb_history::tests::delete_range_and_clear ... ok
+test redb_history::tests::ids_are_unique_and_increasing ... ok
+test redb_history::tests::newest_first_order ... ok
+test redb_history::tests::private_visits_are_refused ... ok
+test encrypted_vault::tests::credentials_round_trip_and_stay_encrypted_on_disk ... ok
+test redb_store::tests::corrupt_json_is_reported_not_ignored ... ok
+test redb_store::tests::clear_removes_the_session ... ok
+test redb_history::tests::text_search_matches_url_and_title_case_insensitively ... ok
+test redb_store::tests::empty_store_loads_none ... ok
+test redb_history::tests::limit_and_offset_page_through ... ok
+test redb_store::tests::saved_session_round_trips ... ok
+test secret::tests::debug_does_not_leak_the_value ... ok
+test redb_store::tests::saving_twice_keeps_only_the_new_session ... ok
+test secret::tests::expose_returns_the_value ... ok
+test redb_store::tests::open_creates_a_missing_profile_directory ... ok
+test redb_store::tests::file_store_survives_reopen ... ok
+test encrypted_vault::tests::a_tampered_ciphertext_is_detected ... ok
+test encrypted_vault::tests::a_reopened_vault_needs_the_same_password ... ok
+
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.13s
+
+     Running unittests src/lib.rs (target/debug/build/nexus-ui/4a1c1f1396d480ee/out/nexus_ui-4a1c1f1396d480ee)
+
+running 35 tests
+test layout::tests::pane_count_is_limited_to_two_through_four ... ok
+test layout::tests::dragging_below_the_minimum_is_rejected ... ok
+test layout::tests::rows_tile_the_height ... ok
+test layout::tests::dragging_a_missing_divider_is_rejected ... ok
+test layout::tests::dragging_a_divider_moves_the_boundary ... ok
+test layout::tests::two_columns_tile_the_area_exactly ... ok
+test layout::tests::unequal_ratios_are_honoured ... ok
+test layout::tests::wrong_ratio_count_is_rejected ... ok
+test layout::tests::zero_or_negative_ratios_are_rejected ... ok
+test omnibox::tests::arithmetic_is_a_calculator_expression ... ok
+test omnibox::tests::command_is_recognised ... ok
+test omnibox::tests::decimal_number_is_a_search_not_a_domain ... ok
+test omnibox::tests::empty_input_is_an_error ... ok
+test omnibox::tests::bare_domain_gets_https ... ok
+test omnibox::tests::empty_input_ranks_nothing ... ok
+test omnibox::tests::internal_schemes_are_urls ... ok
+test omnibox::tests::full_url_is_navigated ... ok
+test omnibox::tests::negative_number_is_a_search ... ok
+test omnibox::tests::localhost_with_port_is_a_url ... ok
+test omnibox::tests::ip_with_port_is_a_url ... ok
+test omnibox::tests::plain_words_are_a_search ... ok
+test omnibox::tests::ranking_drops_non_matches_and_respects_the_limit ... ok
+test omnibox::tests::ranking_is_case_insensitive ... ok
+test omnibox::tests::ranking_prefers_a_word_start_over_a_mid_word_match ... ok
+test omnibox::tests::ranking_puts_exact_match_first ... ok
+test omnibox::tests::unknown_command_is_rejected ... ok
+test pip::tests::default_rate_is_normal_speed ... ok
+test pip::tests::rate_outside_range_is_rejected ... ok
+test pip::tests::rate_within_range_is_accepted ... ok
+test reader::tests::a_pip_window_stays_on_screen ... ok
+test reader::tests::lite_mode_hides_media ... ok
+test reader::tests::pip_tries_both_platform_calls ... ok
+test reader::tests::rates_are_clamped_and_nan_is_neutral ... ok
+test reader::tests::sepia_and_dark_are_different ... ok
+test reader::tests::reader_script_is_idempotent_and_escapes_its_css ... ok
+
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests nexus_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests nexus_engine
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests nexus_ext
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests nexus_net
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests nexus_privacy
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests nexus_storage
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests nexus_ui
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
