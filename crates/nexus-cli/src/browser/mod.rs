@@ -10,6 +10,8 @@
 //! Nothing draws the page itself: `wry` owns those pixels.
 
 mod host;
+mod icons;
+mod theme;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -42,6 +44,8 @@ use nexus_ui::{
 use url::Url;
 
 use host::{HostBridge, HostEvent};
+use icons::Icon;
+use theme::Theme;
 
 /// Default search engine. One of the open decisions in `ARCHITECTURE.md`;
 /// DuckDuckGo is the least surprising default until the user picks.
@@ -102,7 +106,6 @@ struct Browser {
     loading: HashSet<TabId>,
     omnibox: String,
     suggestions: Vec<Suggestion>,
-    omnibox_rect: egui::Rect,
     focus_omnibox: bool,
     find_open: bool,
     find_query: String,
@@ -138,6 +141,21 @@ struct Browser {
     downloads_open: bool,
     /// The container switcher is a panel, toggled by the toolbar.
     containers_open: bool,
+    /// Panel for choosing the second pane of a split.
+    split_chooser_open: bool,
+    /// Design tokens for the active colour scheme.
+    theme: Theme,
+    /// Short hint for the control under the pointer; shown in the status bar
+    /// because a floating tooltip would be hidden behind the native view.
+    hover_hint: Option<String>,
+    /// When the transient status message expires.
+    status_until: Option<std::time::Instant>,
+    /// Row selected in the suggestion panel via the keyboard, once the user
+    /// has pressed an arrow key.
+    suggestion_index: Option<usize>,
+    /// Whether the omnibox had keyboard focus on the previous frame, used to
+    /// draw its focus ring.
+    omnibox_focused: bool,
     /// Last time the sleeper looked for idle tabs.
     last_sleep_check_ms: u64,
     status: String,
@@ -150,7 +168,8 @@ impl Browser {
         data_dir: &Path,
         start_url: Option<Url>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        let theme = Theme::for_config(config.appearance.theme, config.appearance.accent.as_deref());
+        theme.apply(&cc.egui_ctx);
 
         let host = Arc::new(HostBridge::new(cc.egui_ctx.clone()));
         let factory = WryFactory::new(
@@ -228,7 +247,6 @@ impl Browser {
             loading: HashSet::new(),
             omnibox: String::new(),
             suggestions: Vec::new(),
-            omnibox_rect: egui::Rect::NOTHING,
             focus_omnibox: false,
             find_open: false,
             find_query: String::new(),
@@ -240,6 +258,12 @@ impl Browser {
             container_store,
             containers,
             containers_open: false,
+            split_chooser_open: false,
+            theme,
+            hover_hint: None,
+            status_until: None,
+            suggestion_index: None,
+            omnibox_focused: false,
             last_sleep_check_ms: 0,
             history,
             history_rows: Vec::new(),
@@ -398,34 +422,65 @@ impl Browser {
     }
 
     fn history_panel(&mut self, ui: &mut egui::Ui, actions: &mut Vec<ShellAction>) {
+        let theme = self.theme;
         let mut chosen = None;
         let mut close = false;
         let mut clear = false;
         ui.horizontal(|ui| {
-            ui.label(format!("History · {} visits", self.history_rows.len()));
-            if ui.button("Clear").clicked() {
-                clear = true;
-            }
-            if ui.button("Close").clicked() {
-                close = true;
-            }
-        });
-        egui::ScrollArea::vertical()
-            .max_height(220.0)
-            .id_salt("nexus-history")
-            .show(ui, |ui| {
-                for visit in &self.history_rows {
-                    let title = if visit.title.is_empty() {
-                        visit.url.as_str()
-                    } else {
-                        visit.title.as_str()
-                    };
-                    let text = format!("{title}   {}", visit.url);
-                    if ui.selectable_label(false, text).clicked() {
-                        chosen = Some(visit.url.clone());
-                    }
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new("History")
+                    .size(13.5)
+                    .strong()
+                    .color(theme.text),
+            );
+            ui.label(
+                egui::RichText::new(format!("{} visits", self.history_rows.len()))
+                    .size(11.5)
+                    .color(theme.text_muted),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(4.0);
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+                if ui.button("Clear").clicked() {
+                    clear = true;
                 }
             });
+        });
+        if self.history_rows.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.label(
+                    egui::RichText::new("No visits yet. Pages you open appear here.")
+                        .size(12.0)
+                        .color(theme.text_muted),
+                );
+            });
+        } else {
+            egui::ScrollArea::vertical()
+                .max_height(220.0)
+                .id_salt("nexus-history")
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for visit in &self.history_rows {
+                        let title = if visit.title.is_empty() {
+                            visit.url.as_str()
+                        } else {
+                            visit.title.as_str()
+                        };
+                        let host = visit.url.host_str().unwrap_or("");
+                        let when = short_time(visit.visited_ms);
+                        if self
+                            .panel_row(ui, Icon::History, title, host, &when, theme.text_muted)
+                            .clicked()
+                        {
+                            chosen = Some(visit.url.clone());
+                        }
+                    }
+                });
+        }
         if let Some(url) = chosen {
             if let Some(tab) = self.tabs.active() {
                 actions.push(ShellAction::Navigate {
@@ -483,7 +538,7 @@ impl Browser {
         };
         match self.bookmarks.create(bookmark) {
             Ok(_) => {
-                self.status = "bookmarked".to_owned();
+                self.note("bookmarked");
                 if self.bookmarks_open {
                     self.refresh_bookmarks();
                 }
@@ -514,38 +569,72 @@ impl Browser {
     }
 
     fn bookmarks_panel(&mut self, ui: &mut egui::Ui, actions: &mut Vec<ShellAction>) {
+        let theme = self.theme;
         let mut chosen = None;
         let mut remove = None;
         let mut close = false;
         let mut add_current = false;
         ui.horizontal(|ui| {
-            ui.label(format!("Bookmarks · {}", self.bookmark_rows.len()));
-            if ui.button("Bookmark this page (Ctrl+D)").clicked() {
-                add_current = true;
-            }
-            if ui.button("Close").clicked() {
-                close = true;
-            }
-        });
-        egui::ScrollArea::vertical()
-            .max_height(220.0)
-            .id_salt("nexus-bookmarks")
-            .show(ui, |ui| {
-                for bookmark in &self.bookmark_rows {
-                    let BookmarkKind::Link { url } = &bookmark.kind else {
-                        continue;
-                    };
-                    ui.horizontal(|ui| {
-                        let text = format!("{}   {url}", bookmark.title);
-                        if ui.selectable_label(false, text).clicked() {
-                            chosen = Some(url.clone());
-                        }
-                        if ui.small_button("x").clicked() {
-                            remove = Some(bookmark.id);
-                        }
-                    });
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new("Bookmarks")
+                    .size(13.5)
+                    .strong()
+                    .color(theme.text),
+            );
+            ui.label(
+                egui::RichText::new(format!("{}", self.bookmark_rows.len()))
+                    .size(11.5)
+                    .color(theme.text_muted),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(4.0);
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+                if ui.button("Bookmark this page  ·  Ctrl+D").clicked() {
+                    add_current = true;
                 }
             });
+        });
+        if self.bookmark_rows.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.label(
+                    egui::RichText::new("No bookmarks yet. Press Ctrl+D on a page.")
+                        .size(12.0)
+                        .color(theme.text_muted),
+                );
+            });
+        } else {
+            egui::ScrollArea::vertical()
+                .max_height(220.0)
+                .id_salt("nexus-bookmarks")
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for bookmark in &self.bookmark_rows {
+                        let BookmarkKind::Link { url } = &bookmark.kind else {
+                            continue;
+                        };
+                        ui.horizontal(|ui| {
+                            let row = self.panel_row(
+                                ui,
+                                Icon::Bookmark,
+                                &bookmark.title,
+                                url.as_str(),
+                                "",
+                                theme.accent,
+                            );
+                            if row.clicked() {
+                                chosen = Some(url.clone());
+                            }
+                            if ui.small_button("x").clicked() {
+                                remove = Some(bookmark.id);
+                            }
+                        });
+                    }
+                });
+        }
         if let Some(url) = chosen {
             if let Some(tab) = self.tabs.active() {
                 actions.push(ShellAction::Navigate {
@@ -619,7 +708,7 @@ impl Browser {
             result = view.eval(&script);
         });
         match result {
-            Ok(()) => self.status = "reader mode toggled".to_owned(),
+            Ok(()) => self.note("reader mode toggled"),
             Err(err) => self.status = err.to_string(),
         }
     }
@@ -638,7 +727,7 @@ impl Browser {
         });
         match result {
             Ok(()) => {
-                self.status = "picture-in-picture requested; the platform decides".to_owned();
+                self.note("picture-in-picture requested; the platform decides");
             }
             Err(err) => self.status = err.to_string(),
         }
@@ -658,7 +747,7 @@ impl Browser {
                 self.status = err.to_string();
             }
         }
-        self.status = format!(
+        let message = format!(
             "lite mode: {}",
             if self.config.lite_mode.enabled {
                 "on"
@@ -666,6 +755,7 @@ impl Browser {
                 "off"
             }
         );
+        self.note(message);
     }
 
     /// `:clear`: removes history and the saved session. Bookmarks, the vault and
@@ -712,7 +802,7 @@ impl Browser {
         };
         match self.downloads.enqueue(spec) {
             Ok(id) => {
-                self.status = format!("downloading {url} ({id})");
+                self.note(format!("downloading {url} ({id})"));
                 self.downloads_open = true;
             }
             Err(err) => self.status = err.to_string(),
@@ -720,48 +810,154 @@ impl Browser {
     }
 
     fn downloads_panel(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme;
         let rows = self.downloads.list();
         let mut action: Option<(DownloadIdAction, nexus_core::DownloadId)> = None;
         ui.horizontal(|ui| {
-            ui.label(format!("Downloads · {}", rows.len()));
-            if ui.button("Close").clicked() {
-                self.downloads_open = false;
-            }
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new("Downloads")
+                    .size(13.5)
+                    .strong()
+                    .color(theme.text),
+            );
+            ui.label(
+                egui::RichText::new(format!("{}", rows.len()))
+                    .size(11.5)
+                    .color(theme.text_muted),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(4.0);
+                if ui.button("Close").clicked() {
+                    self.downloads_open = false;
+                }
+            });
         });
+        if rows.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.label(
+                    egui::RichText::new("No downloads yet.")
+                        .size(12.0)
+                        .color(theme.text_muted),
+                );
+            });
+            return;
+        }
         egui::ScrollArea::vertical()
-            .max_height(160.0)
+            .max_height(170.0)
             .id_salt("nexus-downloads")
             .show(ui, |ui| {
                 for row in &rows {
+                    let (icon, color) = match &row.state {
+                        DownloadState::Completed => (Icon::Check, theme.success),
+                        DownloadState::Failed(_) => (Icon::Warning, theme.danger),
+                        DownloadState::Paused => (Icon::Pause, theme.warning),
+                        DownloadState::Cancelled => (Icon::Stop, theme.text_muted),
+                        _ => (Icon::Download, theme.accent),
+                    };
                     ui.horizontal(|ui| {
-                        let total = row.total.map_or_else(
-                            || format!("{} KiB", row.downloaded / 1024),
-                            |total| format!("{}/{} KiB", row.downloaded / 1024, total / 1024),
+                        ui.add_space(6.0);
+                        let (slot, _) =
+                            ui.allocate_exact_size(egui::vec2(18.0, 24.0), egui::Sense::hover());
+                        icons::paint(
+                            ui.painter(),
+                            egui::Rect::from_center_size(slot.center(), egui::vec2(14.0, 14.0)),
+                            icon,
+                            color,
+                            theme.bg_chrome,
                         );
-                        ui.label(format!("{:?} · {total} · {}/s", row.state, row.speed_bps));
-                        let toggle = match row.state {
-                            DownloadState::Running | DownloadState::Queued => {
-                                Some(("Pause", DownloadIdAction::Pause))
+                        let total = row.total;
+                        let fraction = match total {
+                            Some(total) if total > 0 => {
+                                (row.downloaded as f32 / total as f32).clamp(0.0, 1.0)
                             }
-                            DownloadState::Paused => Some(("Resume", DownloadIdAction::Resume)),
-                            _ => None,
+                            _ => 0.0,
                         };
-                        if let Some((label, what)) = toggle
-                            && ui.small_button(label).clicked()
-                        {
-                            action = Some((what, row.id));
-                        }
-                        // Cancel deletes the file, so it is only offered while
-                        // there is still a transfer to abandon. A finished entry
-                        // previously showed Cancel and clicking it removed the
-                        // downloaded file.
-                        let active = matches!(
-                            row.state,
-                            DownloadState::Queued | DownloadState::Running | DownloadState::Paused
+                        let (bar, _) =
+                            ui.allocate_exact_size(egui::vec2(150.0, 24.0), egui::Sense::hover());
+                        let track = egui::Rect::from_min_size(
+                            egui::pos2(bar.min.x, bar.center().y - 3.0),
+                            egui::vec2(bar.width(), 6.0),
                         );
-                        if active && ui.small_button("Cancel").clicked() {
-                            action = Some((DownloadIdAction::Cancel, row.id));
+                        ui.painter().rect_filled(track, 3.0, theme.bg_hover);
+                        if fraction > 0.0 {
+                            let fill = egui::Rect::from_min_size(
+                                track.min,
+                                egui::vec2(track.width() * fraction, track.height()),
+                            );
+                            ui.painter().rect_filled(
+                                fill,
+                                3.0,
+                                if matches!(row.state, DownloadState::Failed(_)) {
+                                    theme.danger
+                                } else {
+                                    color
+                                },
+                            );
                         }
+                        let status_text = match &row.state {
+                            DownloadState::Completed => "Completed".to_owned(),
+                            DownloadState::Failed(err) => {
+                                format!("Failed · {}", fit_title(err, 40))
+                            }
+                            DownloadState::Paused => "Paused".to_owned(),
+                            DownloadState::Cancelled => "Cancelled".to_owned(),
+                            _ => "Running".to_owned(),
+                        };
+                        let size_text = match total {
+                            Some(total) => {
+                                format!("{}/{} KiB", row.downloaded / 1024, total / 1024)
+                            }
+                            None => format!("{} KiB", row.downloaded / 1024),
+                        };
+                        ui.label(
+                            egui::RichText::new(status_text)
+                                .size(12.0)
+                                .color(theme.text),
+                        );
+                        ui.label(
+                            egui::RichText::new(size_text)
+                                .size(11.5)
+                                .color(theme.text_muted),
+                        );
+                        if row.speed_bps > 0 {
+                            ui.label(
+                                egui::RichText::new(format!("{}/s", human_speed(row.speed_bps)))
+                                    .size(11.0)
+                                    .color(theme.text_muted),
+                            );
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add_space(6.0);
+                            let active = matches!(
+                                row.state,
+                                DownloadState::Queued
+                                    | DownloadState::Running
+                                    | DownloadState::Paused
+                            );
+                            if active
+                                && self
+                                    .icon_button(ui, Icon::Close, "Cancel download", true, false)
+                                    .clicked()
+                            {
+                                action = Some((DownloadIdAction::Cancel, row.id));
+                            }
+                            let toggle = match row.state {
+                                DownloadState::Running | DownloadState::Queued => {
+                                    Some((Icon::Pause, "Pause", DownloadIdAction::Pause))
+                                }
+                                DownloadState::Paused => {
+                                    Some((Icon::Play, "Resume", DownloadIdAction::Resume))
+                                }
+                                _ => None,
+                            };
+                            if let Some((icon, hint, what)) = toggle
+                                && self.icon_button(ui, icon, hint, true, false).clicked()
+                            {
+                                action = Some((what, row.id));
+                            }
+                        });
                     });
                 }
             });
@@ -797,7 +993,7 @@ impl Browser {
         let master = SecretString::new(std::mem::take(&mut self.vault_master));
         match self.vault.unlock(&master) {
             Ok(()) => {
-                self.status = "vault unlocked".to_owned();
+                self.note("vault unlocked");
                 self.refresh_vault();
             }
             Err(err) => {
@@ -838,7 +1034,7 @@ impl Browser {
         }
         match self.vault.put(&credential) {
             Ok(_) => {
-                self.status = "login saved".to_owned();
+                self.note("login saved");
                 self.vault_username.clear();
                 self.vault_save_open = false;
                 self.refresh_vault();
@@ -848,44 +1044,95 @@ impl Browser {
     }
 
     fn vault_panel(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme;
         ui.horizontal(|ui| {
-            ui.label("Vault");
-            if ui.button("Close").clicked() {
-                self.vault_open = false;
+            ui.add_space(6.0);
+            let (slot, _) = ui.allocate_exact_size(egui::vec2(18.0, 22.0), egui::Sense::hover());
+            icons::paint(
+                ui.painter(),
+                egui::Rect::from_center_size(slot.center(), egui::vec2(14.0, 14.0)),
+                Icon::Vault,
+                theme.accent,
+                theme.bg_chrome,
+            );
+            ui.label(
+                egui::RichText::new("Vault")
+                    .size(13.5)
+                    .strong()
+                    .color(theme.text),
+            );
+            if self.vault.is_unlocked() {
+                ui.label(
+                    egui::RichText::new(format!("{} logins", self.vault_rows.len()))
+                        .size(11.5)
+                        .color(theme.text_muted),
+                );
+            } else {
+                ui.label(
+                    egui::RichText::new("locked")
+                        .size(11.5)
+                        .color(theme.text_muted),
+                );
             }
-            if self.vault.is_unlocked() && ui.button("Lock").clicked() {
-                self.vault.lock();
-                self.vault_rows.clear();
-                self.vault_save_open = false;
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(4.0);
+                if ui.button("Close").clicked() {
+                    self.vault_open = false;
+                }
+                if self.vault.is_unlocked() && ui.button("Lock").clicked() {
+                    self.vault.lock();
+                    self.vault_rows.clear();
+                    self.vault_save_open = false;
+                }
+            });
         });
 
         if !self.vault.is_unlocked() {
             ui.horizontal(|ui| {
-                ui.label("Master password:");
-                let response =
-                    ui.add(egui::TextEdit::singleline(&mut self.vault_master).password(true));
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("Master password")
+                        .size(12.0)
+                        .color(theme.text_muted),
+                );
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut self.vault_master)
+                        .password(true)
+                        .desired_width(220.0),
+                );
                 let submitted =
                     response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
                 if submitted || ui.button("Unlock").clicked() {
                     self.unlock_vault();
                 }
             });
-            ui.label("The vault stays encrypted on disk; the master password is never stored.");
+            ui.horizontal(|ui| {
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("Encrypted on disk with Argon2id + XChaCha20; the master password is never stored.").size(11.5).color(theme.text_muted));
+            });
             return;
         }
 
         ui.horizontal(|ui| {
+            ui.add_space(6.0);
             if ui.button("Save this page").clicked() {
                 self.vault_save_open = !self.vault_save_open;
             }
-            ui.label(format!("{} logins", self.vault_rows.len()));
         });
         if self.vault_save_open {
             ui.horizontal(|ui| {
-                ui.label("User:");
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("User")
+                        .size(12.0)
+                        .color(theme.text_muted),
+                );
                 ui.add(egui::TextEdit::singleline(&mut self.vault_username).desired_width(160.0));
-                ui.label("Password:");
+                ui.label(
+                    egui::RichText::new("Password")
+                        .size(12.0)
+                        .color(theme.text_muted),
+                );
                 ui.add(egui::TextEdit::singleline(&mut self.vault_password).password(true));
                 if ui.button("Save").clicked() {
                     self.save_credential();
@@ -894,19 +1141,40 @@ impl Browser {
         }
 
         let mut remove = None;
-        egui::ScrollArea::vertical()
-            .max_height(160.0)
-            .id_salt("nexus-vault")
-            .show(ui, |ui| {
-                for summary in &self.vault_rows {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{}   {}", summary.origin, summary.username));
-                        if ui.small_button("x").clicked() {
-                            remove = Some(summary.id);
-                        }
-                    });
-                }
+        if self.vault_rows.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.label(
+                    egui::RichText::new("No logins saved yet.")
+                        .size(12.0)
+                        .color(theme.text_muted),
+                );
             });
+        } else {
+            egui::ScrollArea::vertical()
+                .max_height(150.0)
+                .id_salt("nexus-vault")
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for summary in &self.vault_rows {
+                        ui.horizontal(|ui| {
+                            let origin = summary.origin.as_str();
+                            let row = self.panel_row(
+                                ui,
+                                Icon::Vault,
+                                &summary.username,
+                                origin,
+                                "",
+                                theme.text_muted,
+                            );
+                            let _ = row;
+                            if ui.small_button("x").clicked() {
+                                remove = Some(summary.id);
+                            }
+                        });
+                    }
+                });
+        }
         if let Some(id) = remove {
             if let Err(err) = self.vault.delete(id) {
                 self.status = err.to_string();
@@ -1067,6 +1335,13 @@ impl Browser {
                 self.status = err.to_string();
             }
         }
+    }
+
+    /// A transient note: shown in the status bar and cleared after four
+    /// seconds. Errors keep using `self.status` directly so they stay.
+    fn note(&mut self, message: impl Into<String>) {
+        self.status = message.into();
+        self.status_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
     }
 
     // -------------------------------------------------------------- engine
@@ -1444,8 +1719,7 @@ impl Browser {
 
     fn content(&mut self, ui: &mut egui::Ui) {
         let area = ui.available_rect_before_wrap();
-        ui.painter()
-            .rect_filled(area, 0.0, egui::Color32::from_gray(18));
+        ui.painter().rect_filled(area, 0.0, self.theme.bg_window);
 
         let rects = self.pane_rects(area);
         let mut shown = Vec::with_capacity(rects.len());
@@ -1471,7 +1745,23 @@ impl Browser {
             self.status = err.to_string();
         }
         if self.tabs.tabs().is_empty() {
-            ui.label("No tabs open. Ctrl+T opens one.");
+            ui.painter().text(
+                area.center(),
+                egui::Align2::CENTER_CENTER,
+                "No tabs open. Press Ctrl+T for a new tab.",
+                egui::FontId::proportional(14.0),
+                self.theme.text_muted,
+            );
+        } else if self.split.is_some() && self.panes.len() >= 2 {
+            // A 1px divider between panes, in the border colour.
+            let gap = self.pane_rects(area);
+            if let (Some((_, left)), Some((_, right))) = (gap.first(), gap.get(1)) {
+                let x = (left.max.x + right.min.x) / 2.0;
+                ui.painter().line_segment(
+                    [egui::pos2(x, area.min.y), egui::pos2(x, area.max.y)],
+                    egui::Stroke::new(1.0, self.theme.border),
+                );
+            }
         }
     }
 
@@ -1546,8 +1836,24 @@ impl Browser {
             }
         }
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-            self.find_open = false;
-            self.find_matches = None;
+            // Escape closes the topmost panel; the page keeps its own Escape
+            // because the shortcut script does not capture it.
+            if self.find_open {
+                self.find_open = false;
+                self.find_matches = None;
+            } else if self.containers_open {
+                self.containers_open = false;
+            } else if self.split_chooser_open {
+                self.split_chooser_open = false;
+            } else if self.history_open {
+                self.history_open = false;
+            } else if self.bookmarks_open {
+                self.bookmarks_open = false;
+            } else if self.downloads_open {
+                self.downloads_open = false;
+            } else if self.vault_open {
+                self.vault_open = false;
+            }
         }
         actions
     }
@@ -1606,157 +1912,486 @@ impl Browser {
         }
     }
 
-    fn tab_strip(&self, ui: &mut egui::Ui, actions: &mut Vec<ShellAction>) {
+    fn tab_strip(&mut self, ui: &mut egui::Ui, actions: &mut Vec<ShellAction>) {
         let active = self.tabs.active();
-        let tabs: Vec<Tab> = self.tabs.tabs().to_vec();
-        let loading: Vec<bool> = tabs
-            .iter()
-            .map(|tab| self.loading.contains(&tab.id))
-            .collect();
-        let colors: Vec<Option<egui::Color32>> = tabs
-            .iter()
-            .map(|tab| self.container_color(tab.container))
-            .collect();
         let vertical = self.config.tabs.layout == TabLayout::Vertical;
+        let tabs: Vec<Tab> = self.tabs.tabs().to_vec();
+        if vertical {
+            ui.add_space(2.0);
+        }
         let scroll = if vertical {
-            egui::ScrollArea::vertical()
+            egui::ScrollArea::vertical().auto_shrink([false, true])
         } else {
-            egui::ScrollArea::horizontal()
+            egui::ScrollArea::horizontal().auto_shrink([false, true])
         };
         scroll.id_salt("nexus-tabs").show(ui, |ui| {
-            // A horizontal strip is one row; the vertical one stacks its tabs.
-            let entries: Vec<(&Tab, bool, Option<egui::Color32>)> = tabs
-                .iter()
-                .zip(loading.iter().copied())
-                .zip(colors.iter().copied())
-                .map(|((tab, is_loading), color)| (tab, is_loading, color))
-                .collect();
-            let mut rows = |ui: &mut egui::Ui| {
-                for (tab, is_loading, color) in &entries {
-                    Self::tab_row(ui, tab, active, *is_loading, *color, actions);
-                }
-                if ui
-                    .small_button("+")
-                    .on_hover_text("New tab (Ctrl+T)")
-                    .clicked()
-                {
-                    actions.push(ShellAction::NewTab);
-                }
-            };
             if vertical {
-                ui.vertical(&mut rows);
+                ui.vertical(|ui| {
+                    for tab in &tabs {
+                        self.tab_row(ui, tab, active, actions);
+                    }
+                    self.new_tab_button(ui, actions);
+                });
             } else {
-                ui.horizontal(&mut rows);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for tab in &tabs {
+                        self.tab_row(ui, tab, active, actions);
+                    }
+                    self.new_tab_button(ui, actions);
+                });
             }
         });
     }
 
+    /// One tab: favicon slot with a host monogram, title, container stripe and
+    /// an underline on the active tab. The whole row is painted by hand so its
+    /// hit area is exact and nothing depends on glyph availability.
+    /// One tab: favicon slot with a host monogram, title, container stripe and
+    /// an underline on the active tab. Painted by hand so the hit area is exact
+    /// and nothing depends on glyph availability.
     fn tab_row(
+        &mut self,
         ui: &mut egui::Ui,
         tab: &Tab,
         active: Option<TabId>,
-        loading: bool,
-        color: Option<egui::Color32>,
         actions: &mut Vec<ShellAction>,
     ) {
-        let label = tab_label(tab);
-        let label = if loading {
-            format!("* {label}")
-        } else if tab.state == TabState::Suspended {
-            format!("- {label}")
+        let theme = self.theme;
+        let vertical = self.config.tabs.layout == TabLayout::Vertical;
+        let sleeping = tab.state == TabState::Suspended;
+        let private = self.private_tabs.contains(&tab.id);
+        let is_active = Some(tab.id) == active;
+        let width = if vertical {
+            ui.available_width().max(150.0)
         } else {
-            label
+            196.0
         };
-        let label = match color {
-            Some(color) => egui::RichText::new(label).color(color),
-            None => egui::RichText::new(label),
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(width, 32.0), egui::Sense::click());
+        let close_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.max.x - 26.0, rect.center().y - 10.0),
+            egui::vec2(20.0, 20.0),
+        );
+        let painter = ui.painter().clone();
+
+        let fill = if is_active {
+            theme.bg_chrome
+        } else if response.hovered() {
+            theme.bg_hover
+        } else {
+            egui::Color32::TRANSPARENT
         };
-        ui.horizontal(|ui| {
-            if ui.selectable_label(Some(tab.id) == active, label).clicked() {
+        let body = rect.shrink2(egui::vec2(1.0, 2.0));
+        painter.rect_filled(body, 7.0, fill);
+        if is_active {
+            let underline = if vertical {
+                egui::Rect::from_min_size(
+                    egui::pos2(body.min.x, body.min.y + 4.0),
+                    egui::vec2(3.0, body.height() - 8.0),
+                )
+            } else {
+                egui::Rect::from_min_size(
+                    egui::pos2(body.min.x + 8.0, body.max.y - 2.0),
+                    egui::vec2(body.width() - 16.0, 2.0),
+                )
+            };
+            painter.rect_filled(underline, 1.0, theme.accent);
+        }
+        // Container stripe: colour on the edge, title stays readable text.
+        if let Some(color) = self.container_color(tab.container) {
+            let stripe = egui::Rect::from_min_size(
+                body.min + egui::vec2(0.0, 5.0),
+                egui::vec2(3.0, body.height() - 10.0),
+            );
+            painter.rect_filled(stripe, 1.5, color);
+        }
+
+        // Favicon slot: monogram of the host on a tinted rounded square.
+        let favicon = egui::Rect::from_min_size(
+            egui::pos2(body.min.x + 10.0, body.center().y - 8.0),
+            egui::vec2(16.0, 16.0),
+        );
+        if private {
+            painter.rect_filled(favicon, 4.0, theme.bg_hover);
+            icons::paint(
+                &painter,
+                favicon.shrink(2.0),
+                Icon::Private,
+                egui::Color32::from_rgb(0xa8, 0x55, 0xf7),
+                theme.bg_hover,
+            );
+        } else {
+            let host = tab.url.as_ref().and_then(Url::host_str).unwrap_or("");
+            let (letter, tint) = monogram(host, theme);
+            painter.rect_filled(favicon, 4.0, tint);
+            painter.text(
+                favicon.center(),
+                egui::Align2::CENTER_CENTER,
+                letter,
+                egui::FontId::proportional(10.0),
+                egui::Color32::from_white_alpha(235),
+            );
+        }
+
+        // Title, truncated with an ellipsis that fits the tab.
+        let label = tab_label(tab);
+        let title_left = favicon.max.x + 7.0;
+        let title_right = close_rect.min.x - 4.0;
+        let available = (title_right - title_left).max(20.0);
+        let max_chars = ((available / 6.4) as usize).max(4);
+        let title = fit_title(&label, max_chars);
+        let title_color = if sleeping {
+            theme.text_muted
+        } else {
+            theme.text
+        };
+        let galley = painter.layout_no_wrap(title, egui::FontId::proportional(12.5), title_color);
+        let clipped = painter.with_clip_rect(egui::Rect::from_min_max(
+            egui::pos2(title_left, body.min.y),
+            egui::pos2(title_right, body.max.y),
+        ));
+        if sleeping {
+            let moon = egui::Rect::from_min_size(
+                egui::pos2(title_left, body.center().y - 6.0),
+                egui::vec2(12.0, 12.0),
+            );
+            icons::paint(
+                &clipped,
+                moon,
+                Icon::Dark,
+                theme.text_muted,
+                theme.bg_chrome,
+            );
+            clipped.galley(
+                egui::pos2(title_left + 15.0, body.center().y - galley.size().y / 2.0),
+                galley,
+                title_color,
+            );
+        } else {
+            clipped.galley(
+                egui::pos2(title_left, body.center().y - galley.size().y / 2.0),
+                galley,
+                title_color,
+            );
+        }
+
+        // Close button: visible on the active tab or on hover.
+        if response.hovered() || is_active {
+            let close_hover = ui.rect_contains_pointer(close_rect);
+            if close_hover {
+                painter.rect_filled(close_rect, 5.0, theme.bg_hover);
+            }
+            icons::paint(
+                &painter,
+                close_rect.shrink(5.0),
+                Icon::Close,
+                if close_hover {
+                    theme.text
+                } else {
+                    theme.text_muted
+                },
+                theme.bg_chrome,
+            );
+        }
+        if response.clicked()
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            if close_rect.contains(pos) {
+                actions.push(ShellAction::CloseTab(tab.id));
+            } else {
                 actions.push(ShellAction::ActivateTab(tab.id));
             }
-            if ui
-                .small_button("x")
-                .on_hover_text("Close tab (Ctrl+W)")
-                .clicked()
-            {
-                actions.push(ShellAction::CloseTab(tab.id));
-            }
-        });
+        }
     }
 
+    /// The round + button after the last tab.
+    fn new_tab_button(&mut self, ui: &mut egui::Ui, actions: &mut Vec<ShellAction>) {
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
+        let theme = self.theme;
+        if response.hovered() {
+            ui.painter()
+                .rect_filled(rect.shrink(3.0), 6.0, theme.bg_hover);
+        }
+        icons::paint(
+            ui.painter(),
+            rect.shrink(8.0),
+            Icon::Plus,
+            if response.hovered() {
+                theme.text
+            } else {
+                theme.text_muted
+            },
+            theme.bg_chrome,
+        );
+        if response.hovered() {
+            self.hover_hint = Some("New tab  ·  Ctrl+T".to_owned());
+        }
+        if response.clicked() {
+            actions.push(ShellAction::NewTab);
+        }
+    }
+
+    /// A 30x30 icon button. `selected` draws the accent-tinted state.
+    fn icon_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        icon: Icon,
+        hint: &str,
+        enabled: bool,
+        selected: bool,
+    ) -> egui::Response {
+        let theme = self.theme;
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
+        let hovered = enabled && response.hovered();
+        if hovered || selected {
+            ui.painter().rect_filled(
+                rect.shrink(2.0),
+                7.0,
+                if selected {
+                    theme.accent.gamma_multiply(0.22)
+                } else {
+                    theme.bg_hover
+                },
+            );
+        }
+        let color = if !enabled {
+            theme.text_muted.gamma_multiply(0.45)
+        } else if selected {
+            theme.accent
+        } else if hovered {
+            theme.text
+        } else {
+            theme.text_muted
+        };
+        icons::paint(ui.painter(), rect.shrink(7.0), icon, color, theme.bg_chrome);
+        if hovered {
+            self.hover_hint = Some(hint.to_owned());
+        }
+        response
+    }
+
+    /// Leading icon of the omnibox: what the active page's transport is.
+    fn security_icon(&self, active: Option<TabId>) -> (Icon, egui::Color32) {
+        let theme = self.theme;
+        let url = active
+            .and_then(|tab| self.tabs.get(tab))
+            .and_then(|tab| tab.url.clone());
+        match url {
+            Some(url) if url.scheme() == "https" => (Icon::Lock, theme.success),
+            Some(url) if url.scheme() == "http" => {
+                if url.host_str().is_some_and(nexus_core::is_local_host) {
+                    (Icon::Globe, theme.text_muted)
+                } else {
+                    (Icon::Warning, theme.warning)
+                }
+            }
+            _ => (Icon::Globe, theme.text_muted),
+        }
+    }
+
+    /// A small 22x22 icon button for use inside the omnibox pill.
+    fn mini_icon_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        icon: Icon,
+        hint: &str,
+        selected: bool,
+    ) -> egui::Response {
+        let theme = self.theme;
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+        if response.hovered() || selected {
+            ui.painter().rect_filled(
+                rect.shrink(1.0),
+                5.0,
+                if selected {
+                    theme.accent.gamma_multiply(0.22)
+                } else {
+                    theme.bg_hover
+                },
+            );
+        }
+        let color = if selected {
+            theme.accent
+        } else if response.hovered() {
+            theme.text
+        } else {
+            theme.text_muted
+        };
+        icons::paint(ui.painter(), rect.shrink(4.0), icon, color, theme.bg_window);
+        if response.hovered() {
+            self.hover_hint = Some(hint.to_owned());
+        }
+        response
+    }
+
+    /// Toolbar: navigation cluster, omnibox pill with page actions, then the
+    /// chrome controls (dark, tabs, split, containers).
     fn toolbar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<ShellAction>) {
+        let theme = self.theme;
         let active = self.tabs.active();
         let history = active
             .and_then(|tab| self.views.get(&tab))
             .and_then(|view| view.history_state().ok())
             .unwrap_or_default();
         let is_loading = active.is_some_and(|tab| self.loading.contains(&tab));
-
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(history.can_go_back, egui::Button::new("<"))
-                .on_hover_text("Back (Alt+Left)")
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.add_space(6.0);
+            if self
+                .icon_button(
+                    ui,
+                    Icon::Back,
+                    "Back  ·  Alt+Left",
+                    history.can_go_back,
+                    false,
+                )
                 .clicked()
+                && let Some(tab) = active
             {
-                if let Some(tab) = active {
-                    actions.push(ShellAction::Back(tab));
-                }
+                actions.push(ShellAction::Back(tab));
             }
-            if ui
-                .add_enabled(history.can_go_forward, egui::Button::new(">"))
-                .on_hover_text("Forward (Alt+Right)")
+            if self
+                .icon_button(
+                    ui,
+                    Icon::Forward,
+                    "Forward  ·  Alt+Right",
+                    history.can_go_forward,
+                    false,
+                )
                 .clicked()
+                && let Some(tab) = active
             {
-                if let Some(tab) = active {
-                    actions.push(ShellAction::Forward(tab));
+                actions.push(ShellAction::Forward(tab));
+            }
+            let (reload_icon, reload_hint) = if is_loading {
+                (Icon::Stop, "Stop loading")
+            } else {
+                (Icon::Reload, "Reload  ·  Ctrl+R")
+            };
+            if self
+                .icon_button(ui, reload_icon, reload_hint, true, false)
+                .clicked()
+                && let Some(tab) = active
+            {
+                if is_loading {
+                    actions.push(ShellAction::Stop(tab));
+                } else {
+                    actions.push(ShellAction::Reload { tab, hard: false });
                 }
             }
-            let reload = ui
-                .button(if is_loading { "Stop" } else { "Reload" })
-                .on_hover_text("Reload (Ctrl+R)");
-            if reload.clicked() {
-                if let Some(tab) = active {
-                    if is_loading {
-                        actions.push(ShellAction::Stop(tab));
-                    } else {
-                        actions.push(ShellAction::Reload { tab, hard: false });
-                    }
-                }
-            }
+            ui.add_space(4.0);
 
-            let width = (ui.available_width() - 300.0).max(160.0);
-            let response = ui.add_sized(
-                [width, 24.0],
-                egui::TextEdit::singleline(&mut self.omnibox)
-                    .hint_text("Search or enter address  (Ctrl+L)"),
-            );
-            if self.focus_omnibox {
-                response.request_focus();
-                self.focus_omnibox = false;
-            }
-            self.omnibox_rect = response.rect;
-            if response.changed() {
-                self.refresh_suggestions();
-            }
-            // Enter submits whether egui reports focus as still held or already
-            // released on this frame: the two orderings differ between platforms
-            // and window-focus transitions, and only one of them used to work.
-            let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
-            if enter && (response.has_focus() || response.lost_focus()) {
-                self.submit_omnibox(actions);
-            }
+            // Omnibox pill.
+            let reserved = 268.0;
+            let pill_width = (ui.available_width() - reserved).max(200.0);
+            let (security, security_color) = self.security_icon(active);
+            let border = if self.omnibox_focused {
+                theme.accent
+            } else {
+                theme.border
+            };
+            egui::Frame::new()
+                .fill(theme.bg_window)
+                .stroke(egui::Stroke::new(1.0, border))
+                .corner_radius(egui::CornerRadius::same(15))
+                .inner_margin(egui::Margin::symmetric(10, 4))
+                .show(ui, |ui| {
+                    ui.set_width(pill_width);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let (slot, _) =
+                            ui.allocate_exact_size(egui::vec2(18.0, 22.0), egui::Sense::hover());
+                        icons::paint(
+                            ui.painter(),
+                            egui::Rect::from_center_size(slot.center(), egui::vec2(15.0, 15.0)),
+                            security,
+                            security_color,
+                            theme.bg_window,
+                        );
+                        let actions_width = 48.0;
+                        let text_width = (ui.available_width() - actions_width).max(80.0);
+                        let response = ui.add_sized(
+                            [text_width, 22.0],
+                            egui::TextEdit::singleline(&mut self.omnibox)
+                                .frame(egui::Frame::NONE)
+                                .hint_text(
+                                    egui::RichText::new("Search or enter address")
+                                        .color(theme.text_muted),
+                                )
+                                .text_color(theme.text),
+                        );
 
-            if ui
-                .selectable_label(self.find_open, "Find")
-                .on_hover_text("Find in page (Ctrl+F)")
-                .clicked()
-            {
-                self.find_open = !self.find_open;
-            }
-            if ui
-                .selectable_label(self.config.appearance.force_dark, "Dark")
-                .on_hover_text("Force dark")
+                        // Arrow keys move through the suggestions; Enter takes the
+                        // selected one, or the typed text when none is selected.
+                        if !self.suggestions.is_empty() {
+                            let (up, down) = ui.input_mut(|input| {
+                                (
+                                    input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                                    input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                                )
+                            });
+                            let count = self.suggestions.len();
+                            if down {
+                                self.suggestion_index = Some(match self.suggestion_index {
+                                    Some(index) => (index + 1) % count,
+                                    None => 0,
+                                });
+                            }
+                            if up {
+                                self.suggestion_index = Some(match self.suggestion_index {
+                                    Some(0) | None => count - 1,
+                                    Some(index) => index - 1,
+                                });
+                            }
+                        }
+
+                        let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
+                        if response.has_focus() {
+                            self.omnibox_focused = true;
+                        } else if response.lost_focus() {
+                            self.omnibox_focused = false;
+                        }
+                        if response.changed() {
+                            self.suggestion_index = None;
+                            self.refresh_suggestions();
+                        }
+                        if enter && (response.has_focus() || response.lost_focus()) {
+                            if let Some(index) = self.suggestion_index
+                                && let Some(suggestion) = self.suggestions.get(index).cloned()
+                            {
+                                self.omnibox = suggestion_input(&suggestion);
+                                self.suggestion_index = None;
+                            }
+                            self.submit_omnibox(actions);
+                        }
+
+                        if self
+                            .mini_icon_button(ui, Icon::Reader, "Reader mode  ·  :reader", false)
+                            .clicked()
+                            && let Some(tab) = active
+                        {
+                            self.toggle_reader(tab);
+                        }
+                        if self
+                            .mini_icon_button(ui, Icon::Pip, "Picture-in-picture  ·  :pip", false)
+                            .clicked()
+                            && let Some(tab) = active
+                        {
+                            self.toggle_pip(tab);
+                        }
+                    });
+                });
+
+            ui.add_space(4.0);
+            if self
+                .icon_button(
+                    ui,
+                    Icon::Dark,
+                    "Force dark on pages",
+                    true,
+                    self.config.appearance.force_dark,
+                )
                 .clicked()
             {
                 actions.push(ShellAction::SetForceDark(
@@ -1764,9 +2399,8 @@ impl Browser {
                 ));
             }
             let vertical = self.config.tabs.layout == TabLayout::Vertical;
-            if ui
-                .selectable_label(vertical, "Tabs")
-                .on_hover_text("Vertical tabs")
+            if self
+                .icon_button(ui, Icon::Tabs, "Vertical tab strip", true, vertical)
                 .clicked()
             {
                 actions.push(ShellAction::SetLayout(if vertical {
@@ -1776,56 +2410,68 @@ impl Browser {
                 }));
             }
             let split = self.split.is_some();
-            if ui
-                .selectable_label(split, "Split")
-                .on_hover_text("Split view")
+            if self
+                .icon_button(ui, Icon::Split, "Split view", true, split)
                 .clicked()
             {
                 match active {
                     Some(tab) if split => actions.push(ShellAction::CloseSplit(tab)),
-                    Some(tab) => {
-                        let other = self
-                            .tabs
-                            .tabs()
-                            .iter()
-                            .find(|candidate| candidate.id != tab)
-                            .map(|candidate| candidate.id);
-                        match other {
-                            Some(secondary) => actions.push(ShellAction::SplitWith {
-                                primary: tab,
-                                secondary,
-                                axis: SplitAxis::Columns,
-                            }),
-                            None => self.status = "open a second tab to split the view".to_owned(),
-                        }
-                    }
+                    Some(_) => self.split_chooser_open = !self.split_chooser_open,
                     None => self.status = "no tab to split".to_owned(),
                 }
             }
-
-            // Containers: a tab belongs to one, and a different container means
-            // a different cookie jar.
-            let current = active.and_then(|tab| self.container_of(tab));
-            let current = current.unwrap_or(DEFAULT_CONTAINER);
-            let label = self
-                .containers
-                .iter()
-                .find(|container| container.id == current)
-                .map_or_else(|| "Default".to_owned(), |container| container.name.clone());
-            let short: String = label.chars().take(12).collect();
-            if ui
-                .selectable_label(self.containers_open, short)
-                .on_hover_text(format!("Container: {label}"))
-                .clicked()
-            {
-                self.containers_open = !self.containers_open;
-            }
+            self.container_button(ui, active);
         });
+    }
+
+    /// Container chip: a dot in the container's colour plus its name.
+    fn container_button(&mut self, ui: &mut egui::Ui, active: Option<TabId>) {
+        let theme = self.theme;
+        let current = active
+            .and_then(|tab| self.container_of(tab))
+            .unwrap_or(DEFAULT_CONTAINER);
+        let name = self
+            .containers
+            .iter()
+            .find(|container| container.id == current)
+            .map_or_else(|| "Default".to_owned(), |container| container.name.clone());
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(104.0, 30.0), egui::Sense::click());
+        if response.hovered() || self.containers_open {
+            ui.painter()
+                .rect_filled(rect.shrink(2.0), 7.0, theme.bg_hover);
+        }
+        let dot_color = self.container_color(current).unwrap_or(theme.text_muted);
+        icons::paint(
+            ui.painter(),
+            egui::Rect::from_center_size(
+                egui::pos2(rect.min.x + 14.0, rect.center().y),
+                egui::vec2(14.0, 14.0),
+            ),
+            Icon::Container,
+            dot_color,
+            theme.bg_chrome,
+        );
+        let short = fit_title(&name, 9);
+        ui.painter().text(
+            egui::pos2(rect.min.x + 26.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            short,
+            egui::FontId::proportional(12.5),
+            theme.text,
+        );
+        if response.hovered() {
+            self.hover_hint = Some(format!("Containers  ·  {name}"));
+        }
+        if response.clicked() {
+            self.containers_open = !self.containers_open;
+        }
     }
 
     fn refresh_suggestions(&mut self) {
         let candidates = self.omnibox_candidates();
         self.suggestions = rank_suggestions(&self.omnibox, candidates, 6);
+        self.suggestion_index = None;
     }
 
     fn omnibox_candidates(&self) -> Vec<Suggestion> {
@@ -1872,28 +2518,80 @@ impl Browser {
             return;
         }
         self.suggestions.clear();
+        self.suggestion_index = None;
         actions.push(ShellAction::Navigate { tab, input });
     }
 
     /// Suggestions, drawn as a panel rather than a floating area: a native view
     /// paints over anything that overlaps it, so an area under the toolbar would
     /// simply be invisible.
+    /// Suggestions under the toolbar. A panel, not a floating list: the native
+    /// view would paint over anything overlapping the page.
     fn suggestion_panel(&mut self, ui: &mut egui::Ui, actions: &mut Vec<ShellAction>) {
+        let theme = self.theme;
         let mut chosen = None;
         egui::ScrollArea::vertical()
-            .max_height(180.0)
+            .max_height(184.0)
             .id_salt("nexus-suggestions")
             .show(ui, |ui| {
-                for suggestion in &self.suggestions {
-                    let text = format!("{}   {}", suggestion.title, suggestion.subtitle);
-                    if ui.selectable_label(false, text).clicked() {
-                        chosen = Some(suggestion.title.clone());
+                let count = self.suggestions.len();
+                for (index, suggestion) in self.suggestions.iter().enumerate() {
+                    let selected = self.suggestion_index == Some(index)
+                        || (count == 1 && self.suggestion_index.is_none() && false);
+                    let (rect, response) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 30.0),
+                        egui::Sense::click(),
+                    );
+                    let hovered = response.hovered();
+                    if hovered || selected {
+                        ui.painter().rect_filled(
+                            rect.shrink2(egui::vec2(0.0, 1.0)),
+                            6.0,
+                            theme.bg_hover,
+                        );
+                    }
+                    let icon = match suggestion.kind {
+                        SuggestionKind::Command => Icon::Find,
+                        SuggestionKind::Bookmark => Icon::Bookmark,
+                        _ => Icon::Globe,
+                    };
+                    icons::paint(
+                        ui.painter(),
+                        egui::Rect::from_center_size(
+                            egui::pos2(rect.min.x + 18.0, rect.center().y),
+                            egui::vec2(14.0, 14.0),
+                        ),
+                        icon,
+                        if selected {
+                            theme.accent
+                        } else {
+                            theme.text_muted
+                        },
+                        theme.bg_chrome,
+                    );
+                    ui.painter().text(
+                        egui::pos2(rect.min.x + 34.0, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        &suggestion.title,
+                        egui::FontId::proportional(13.0),
+                        theme.text,
+                    );
+                    ui.painter().text(
+                        egui::pos2(rect.min.x + 250.0, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        &suggestion.subtitle,
+                        egui::FontId::proportional(12.0),
+                        theme.text_muted,
+                    );
+                    if response.clicked() {
+                        chosen = Some(suggestion_input(suggestion));
                     }
                 }
             });
         if let Some(text) = chosen {
             self.omnibox = text.clone();
             self.suggestions.clear();
+            self.suggestion_index = None;
             if let Some(tab) = self.tabs.active() {
                 actions.push(ShellAction::Navigate { tab, input: text });
             }
@@ -1902,7 +2600,10 @@ impl Browser {
 
     /// Container switcher, also a panel: opening a tab is a tab action, and the
     /// menu machinery would be hidden behind the view anyway.
+    /// Container switcher: chips for Default, each container, a private tab and
+    /// a new container.
     fn container_panel(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme;
         let entries: Vec<(ContainerId, String, egui::Color32)> = self
             .containers
             .iter()
@@ -1911,28 +2612,34 @@ impl Browser {
                     container.id,
                     container.name.clone(),
                     self.container_color(container.id)
-                        .unwrap_or(egui::Color32::GRAY),
+                        .unwrap_or(theme.text_muted),
                 )
             })
             .collect();
-
         let mut chosen = None;
         let mut create = false;
         let mut close = false;
         let mut private = false;
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.add_space(4.0);
             if ui.button("Default").clicked() {
                 chosen = Some(DEFAULT_CONTAINER);
             }
+            for (id, name, color) in &entries {
+                let text = egui::RichText::new(format!("● {name}"))
+                    .color(*color)
+                    .strong();
+                if ui.button(text).clicked() {
+                    chosen = Some(*id);
+                }
+            }
+            let private_text = egui::RichText::new("◐ Private tab");
+            let _ = private_text;
             if ui.button("Private tab").clicked() {
                 private = true;
             }
-            for (id, name, color) in entries {
-                if ui.button(egui::RichText::new(name).color(color)).clicked() {
-                    chosen = Some(id);
-                }
-            }
-            if ui.button("New container").clicked() {
+            if ui.button("+ New container").clicked() {
                 create = true;
             }
             if ui.button("Close").clicked() {
@@ -1953,39 +2660,178 @@ impl Browser {
         }
     }
 
-    fn find_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<ShellAction>) {
+    /// Chooses the second pane of a split from the open tabs.
+    fn split_chooser_panel(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme;
+        let active = self.tabs.active();
+        let candidates: Vec<(TabId, String)> = self
+            .tabs
+            .tabs()
+            .iter()
+            .filter(|tab| Some(tab.id) != active)
+            .map(|tab| (tab.id, tab_label(tab)))
+            .collect();
+        let mut chosen = None;
+        let mut close = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new("Split with:")
+                    .size(12.0)
+                    .color(theme.text_muted),
+            );
+            if candidates.is_empty() {
+                ui.label(
+                    egui::RichText::new("open a second tab first")
+                        .size(12.0)
+                        .color(theme.text_muted),
+                );
+            }
+            for (id, label) in &candidates {
+                if ui.button(fit_title(label, 22)).clicked() {
+                    chosen = Some(*id);
+                }
+            }
+            if ui.button("Close").clicked() {
+                close = true;
+            }
+        });
+        if let Some(secondary) = chosen
+            && let Some(primary) = active
+        {
+            self.split_chooser_open = false;
+            self.apply(nexus_ui::ShellAction::SplitWith {
+                primary,
+                secondary,
+                axis: SplitAxis::Columns,
+            });
+        } else if close {
+            self.split_chooser_open = false;
+        }
+    }
+
+    /// One row in a panel: icon, title, muted detail, muted trailing text.
+    fn panel_row(
+        &self,
+        ui: &mut egui::Ui,
+        icon: Icon,
+        title: &str,
+        detail: &str,
+        trailing: &str,
+        color: egui::Color32,
+    ) -> egui::Response {
+        let theme = self.theme;
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
+        if response.hovered() {
+            ui.painter()
+                .rect_filled(rect.shrink2(egui::vec2(2.0, 1.0)), 6.0, theme.bg_hover);
+        }
+        let painter = ui.painter().clone();
+        icons::paint(
+            &painter,
+            egui::Rect::from_center_size(
+                egui::pos2(rect.min.x + 18.0, rect.center().y),
+                egui::vec2(14.0, 14.0),
+            ),
+            icon,
+            color,
+            theme.bg_chrome,
+        );
+        let clipped = painter.with_clip_rect(egui::Rect::from_min_max(
+            egui::pos2(rect.min.x + 34.0, rect.min.y),
+            egui::pos2(rect.max.x - 120.0, rect.max.y),
+        ));
+        clipped.text(
+            egui::pos2(rect.min.x + 34.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            title,
+            egui::FontId::proportional(13.0),
+            theme.text,
+        );
+        if !detail.is_empty() {
+            painter.text(
+                egui::pos2(
+                    rect.min.x + (rect.width() * 0.55).max(280.0),
+                    rect.center().y,
+                ),
+                egui::Align2::LEFT_CENTER,
+                detail,
+                egui::FontId::proportional(12.0),
+                theme.text_muted,
+            );
+        }
+        if !trailing.is_empty() {
+            painter.text(
+                egui::pos2(rect.max.x - 8.0, rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                trailing,
+                egui::FontId::proportional(11.0),
+                theme.text_muted,
+            );
+        }
+        response
+    }
+
+    /// Find bar: field, match count, previous/next and close.
+    fn find_bar(&mut self, ui: &mut egui::Ui, _actions: &mut Vec<ShellAction>) {
+        let theme = self.theme;
         ui.horizontal(|ui| {
-            ui.label("Find:");
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new("Find")
+                    .size(12.0)
+                    .color(theme.text_muted),
+            );
             let response = ui.add(
-                egui::TextEdit::singleline(&mut self.find_query).hint_text("text on this page"),
+                egui::TextEdit::singleline(&mut self.find_query)
+                    .hint_text(egui::RichText::new("text on this page").color(theme.text_muted))
+                    .desired_width(260.0),
             );
             let submitted =
                 response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            if submitted {
-                if let Some(tab) = self.tabs.active() {
-                    let query = self.find_query.clone();
-                    self.run_find(tab, &query, false, false);
-                    let _ = actions;
-                }
+            if submitted && let Some(tab) = self.tabs.active() {
+                let query = self.find_query.clone();
+                self.run_find(tab, &query, false, false);
             }
             match self.find_matches {
-                Some(0) => ui.label("no matches"),
-                Some(count) => ui.label(format!("{count} matches")),
-                None => ui.label(""),
-            };
-            if ui.button("<").on_hover_text("Previous match").clicked() {
-                if let Some(tab) = self.tabs.active() {
-                    let query = self.find_query.clone();
-                    self.run_find(tab, &query, true, false);
+                Some(0) => {
+                    ui.label(
+                        egui::RichText::new("no matches")
+                            .size(12.0)
+                            .color(theme.danger),
+                    );
                 }
-            }
-            if ui.button(">").on_hover_text("Next match").clicked() {
-                if let Some(tab) = self.tabs.active() {
-                    let query = self.find_query.clone();
-                    self.run_find(tab, &query, false, false);
+                Some(count) => {
+                    ui.label(
+                        egui::RichText::new(format!("{count} matches"))
+                            .size(12.0)
+                            .color(theme.text_muted),
+                    );
                 }
+                None => {}
             }
-            if ui.button("Done").clicked() {
+            if self
+                .icon_button(ui, Icon::ChevronLeft, "Previous match", true, false)
+                .clicked()
+                && let Some(tab) = self.tabs.active()
+            {
+                let query = self.find_query.clone();
+                self.run_find(tab, &query, true, false);
+            }
+            if self
+                .icon_button(ui, Icon::ChevronRight, "Next match", true, false)
+                .clicked()
+                && let Some(tab) = self.tabs.active()
+            {
+                let query = self.find_query.clone();
+                self.run_find(tab, &query, false, false);
+            }
+            if self
+                .icon_button(ui, Icon::Close, "Close find  ·  Esc", true, false)
+                .clicked()
+            {
                 self.find_open = false;
                 self.find_matches = None;
             }
@@ -2010,31 +2856,47 @@ impl Browser {
         }
     }
 
+    /// Status bar: transient note or hint on the left, filter pill and engine
+    /// name on the right.
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme;
         let capabilities = nexus_engine::wry_backend::capabilities();
         let stats = self.filter.stats();
         let blocked = self.proxy.as_ref().map_or(0, FilteringProxy::blocked);
+        let left = if let Some(hint) = &self.hover_hint {
+            (hint.clone(), theme.text_muted)
+        } else {
+            (self.status.clone(), theme.text_muted)
+        };
         ui.horizontal(|ui| {
-            ui.label(&self.status);
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(&left.0).size(11.5).color(left.1));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(capabilities.name);
-                match (&self.filter_problem, self.proxy.is_some()) {
-                    (Some(problem), _) => {
-                        ui.label(format!("filter off: {problem}"));
-                    }
-                    (None, true) if capabilities.request_interception => {
-                        ui.label(format!("in-engine filter · {} rules", stats.rules));
-                    }
-                    (None, true) => {
-                        ui.label(format!(
-                            "proxy filter · {} rules · {blocked} blocked",
-                            stats.rules
-                        ));
-                    }
-                    (None, false) => {
-                        ui.label("direct (filtering off)");
-                    }
-                }
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(capabilities.name)
+                        .size(11.0)
+                        .color(theme.text_muted.gamma_multiply(0.8)),
+                );
+                let (text, color) = match (&self.filter_problem, self.proxy.is_some()) {
+                    (Some(problem), _) => (format!("filter off: {problem}"), theme.warning),
+                    (None, true) if capabilities.request_interception => (
+                        format!("in-engine filter · {} rules", stats.rules),
+                        theme.success,
+                    ),
+                    (None, true) => (
+                        format!("{} rules · {blocked} blocked", stats.rules),
+                        theme.text_muted,
+                    ),
+                    (None, false) => ("filtering off".to_owned(), theme.warning),
+                };
+                egui::Frame::new()
+                    .fill(theme.bg_hover)
+                    .corner_radius(egui::CornerRadius::same(9))
+                    .inner_margin(egui::Margin::symmetric(8, 2))
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new(text).size(11.0).color(color));
+                    });
             });
         });
     }
@@ -2043,6 +2905,13 @@ impl Browser {
 impl eframe::App for Browser {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.hover_hint = None;
+        if let Some(until) = self.status_until
+            && std::time::Instant::now() >= until
+        {
+            self.status.clear();
+            self.status_until = None;
+        }
         // WebKitGTK posts its work onto the GTK main loop, which we own: no
         // toolkit loop runs behind eframe. Pump it while it has work, and fall
         // back to a slow heartbeat so page timers keep firing.
@@ -2056,41 +2925,77 @@ impl eframe::App for Browser {
         self.sleep_tabs();
 
         let mut actions = self.shortcuts(&ctx);
+        let theme = self.theme;
+        let chrome = egui::Frame::new()
+            .fill(theme.bg_chrome)
+            .inner_margin(egui::Margin::symmetric(6, 3));
 
         let vertical = self.config.tabs.layout == TabLayout::Vertical;
         if vertical {
             egui::Panel::left("nexus-tabs")
                 .resizable(true)
-                .default_size(200.0)
+                .default_size(220.0)
+                .frame(chrome)
                 .show(ui, |ui| self.tab_strip(ui, &mut actions));
         } else {
-            egui::Panel::top("nexus-tabs").show(ui, |ui| self.tab_strip(ui, &mut actions));
+            egui::Panel::top("nexus-tabs")
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme.bg_chrome)
+                        .inner_margin(egui::Margin::symmetric(6, 2)),
+                )
+                .show(ui, |ui| self.tab_strip(ui, &mut actions));
         }
-        egui::Panel::top("nexus-toolbar").show(ui, |ui| self.toolbar(ui, &mut actions));
+        egui::Panel::top("nexus-toolbar")
+            .frame(chrome)
+            .show(ui, |ui| self.toolbar(ui, &mut actions));
         if self.containers_open {
-            egui::Panel::top("nexus-containers").show(ui, |ui| self.container_panel(ui));
+            egui::Panel::top("nexus-containers")
+                .frame(chrome)
+                .show(ui, |ui| self.container_panel(ui));
         }
-        if self.history_open {
-            egui::Panel::top("nexus-history").show(ui, |ui| self.history_panel(ui, &mut actions));
-        }
-        if self.bookmarks_open {
-            egui::Panel::top("nexus-bookmarks")
-                .show(ui, |ui| self.bookmarks_panel(ui, &mut actions));
-        }
-        if self.vault_open {
-            egui::Panel::top("nexus-vault").show(ui, |ui| self.vault_panel(ui));
-        }
-        if self.downloads_open {
-            egui::Panel::top("nexus-downloads").show(ui, |ui| self.downloads_panel(ui));
+        if self.split_chooser_open {
+            egui::Panel::top("nexus-split")
+                .frame(chrome)
+                .show(ui, |ui| self.split_chooser_panel(ui));
         }
         if !self.suggestions.is_empty() {
             egui::Panel::top("nexus-suggestions")
+                .frame(chrome)
                 .show(ui, |ui| self.suggestion_panel(ui, &mut actions));
         }
-        if self.find_open {
-            egui::Panel::top("nexus-find").show(ui, |ui| self.find_bar(ui, &mut actions));
+        if self.history_open {
+            egui::Panel::top("nexus-history")
+                .frame(chrome)
+                .show(ui, |ui| self.history_panel(ui, &mut actions));
         }
-        egui::Panel::bottom("nexus-status").show(ui, |ui| self.status_bar(ui));
+        if self.bookmarks_open {
+            egui::Panel::top("nexus-bookmarks")
+                .frame(chrome)
+                .show(ui, |ui| self.bookmarks_panel(ui, &mut actions));
+        }
+        if self.downloads_open {
+            egui::Panel::top("nexus-downloads")
+                .frame(chrome)
+                .show(ui, |ui| self.downloads_panel(ui));
+        }
+        if self.vault_open {
+            egui::Panel::top("nexus-vault")
+                .frame(chrome)
+                .show(ui, |ui| self.vault_panel(ui));
+        }
+        if self.find_open {
+            egui::Panel::top("nexus-find")
+                .frame(chrome)
+                .show(ui, |ui| self.find_bar(ui, &mut actions));
+        }
+        egui::Panel::bottom("nexus-status")
+            .frame(
+                egui::Frame::new()
+                    .fill(theme.bg_chrome)
+                    .inner_margin(egui::Margin::symmetric(6, 2)),
+            )
+            .show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::no_frame().show(ui, |ui| self.content(ui));
 
         for action in actions {
@@ -2334,12 +3239,87 @@ fn tab_label(tab: &Tab) -> String {
     }
 }
 
+/// Monogram and tint for a tab's favicon slot, derived from its host.
+fn monogram(host: &str, _theme: Theme) -> (String, egui::Color32) {
+    const PALETTE: [(u8, u8, u8); 8] = [
+        (0x3B, 0x82, 0xF6),
+        (0x8B, 0x5C, 0xF6),
+        (0xEC, 0x48, 0x99),
+        (0xEF, 0x44, 0x44),
+        (0xF5, 0x9E, 0x0B),
+        (0x10, 0xB9, 0x81),
+        (0x14, 0xB8, 0xA6),
+        (0x06, 0xB6, 0xD4),
+    ];
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    let letter = host
+        .chars()
+        .find(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase().to_string())
+        .unwrap_or_else(|| "·".to_owned());
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in host.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let (r, g, b) = PALETTE[(hash as usize) % PALETTE.len()];
+    (letter, egui::Color32::from_rgb(r, g, b))
+}
+
+/// Truncates a title to `max_chars`, marking the cut with an ellipsis.
+fn fit_title(label: &str, max_chars: usize) -> String {
+    let count = label.chars().count();
+    if count <= max_chars {
+        return label.to_owned();
+    }
+    let keep = max_chars.saturating_sub(1).max(1);
+    let mut short: String = label.chars().take(keep).collect();
+    short.push('…');
+    short
+}
+
+/// What to put in the omnibox when a suggestion is chosen: commands are typed
+/// as commands, everything else is a URL.
+fn suggestion_input(suggestion: &Suggestion) -> String {
+    match suggestion.kind {
+        SuggestionKind::Command => suggestion.title.clone(),
+        _ => suggestion.subtitle.clone(),
+    }
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| {
             u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
         })
+}
+
+/// `HH:MM` local-ish time for a history row, or the date for older visits.
+fn short_time(visited_ms: u64) -> String {
+    let now = now_ms();
+    let age = now.saturating_sub(visited_ms);
+    let minutes = age / 60_000;
+    if minutes < 1 {
+        "just now".to_owned()
+    } else if minutes < 60 {
+        format!("{minutes} min ago")
+    } else if minutes < 60 * 24 {
+        format!("{} h ago", minutes / 60)
+    } else {
+        format!("{} d ago", minutes / (60 * 24))
+    }
+}
+
+/// Human readable throughput: `512 B/s`, `14 KiB/s`, `2.1 MiB/s`.
+fn human_speed(bytes_per_second: u64) -> String {
+    if bytes_per_second < 1024 {
+        format!("{bytes_per_second} B/s")
+    } else if bytes_per_second < 1024 * 1024 {
+        format!("{} KiB/s", bytes_per_second / 1024)
+    } else {
+        format!("{:.1} MiB/s", bytes_per_second as f64 / (1024.0 * 1024.0))
+    }
 }
 
 #[cfg(test)]

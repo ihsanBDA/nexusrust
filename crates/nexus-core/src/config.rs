@@ -55,6 +55,17 @@ pub enum ReaderTheme {
     Dark,
 }
 
+/// Chrome colour scheme.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemePreference {
+    /// Graphite chrome, light text.
+    #[default]
+    Dark,
+    /// Light chrome, dark text.
+    Light,
+}
+
 /// Tab strip and session behaviour.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -212,6 +223,10 @@ pub struct AppearanceConfig {
     pub reader_theme: ReaderTheme,
     /// Default page zoom, percent.
     pub default_zoom_percent: u16,
+    /// Chrome colour scheme.
+    pub theme: ThemePreference,
+    /// Accent colour as `#rrggbb`; the theme default when absent.
+    pub accent: Option<String>,
 }
 
 impl Default for AppearanceConfig {
@@ -220,6 +235,8 @@ impl Default for AppearanceConfig {
             force_dark: false,
             reader_theme: ReaderTheme::Light,
             default_zoom_percent: 100,
+            theme: ThemePreference::Dark,
+            accent: None,
         }
     }
 }
@@ -284,6 +301,16 @@ impl Config {
 
     /// Checks every range. Called by [`Self::from_toml`] and by the UI on save.
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if let Some(accent) = &self.appearance.accent {
+            let valid = accent.len() == 7
+                && accent.starts_with('#')
+                && accent[1..].chars().all(|c| c.is_ascii_hexdigit());
+            if !valid {
+                return Err(ConfigError::Invalid(format!(
+                    "appearance.accent must look like #rrggbb, got {accent:?}"
+                )));
+            }
+        }
         if self.tabs.max_tabs == 0 || self.tabs.max_tabs > 1_000 {
             return Err(ConfigError::Invalid(format!(
                 "tabs.max_tabs must be in 1..=1000, got {}",

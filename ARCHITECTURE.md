@@ -325,6 +325,13 @@ ranges), persist their plan in `<profile>/downloads.json` after every chunk, and
 come back as Paused after a browser restart with a resume from the recorded
 offsets.
 
+UI redesign v1 landed (see `docs/design/UI-REDESIGN.md` for what landed and
+what did not): token-driven dark/light chrome with an optional accent,
+vector-drawn icons, redesigned tab strip, omnibox pill with security icon and
+keyboard suggestions, restyled panels with empty states and a download progress
+bar, split chooser, transient status notes and a filter pill. New config keys:
+`appearance.theme` (`dark`/`light`) and `appearance.accent` (`#rrggbb`).
+
 ## 6. Benchmark gates
 
 Measured by a harness in `nexus-cli` (Phase 1), not by feel. Linux uses

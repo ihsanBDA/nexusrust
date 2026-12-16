@@ -1,7 +1,8 @@
 # NexusRust UI redesign plan
 
-Status: proposal, nothing implemented yet. Written after the macOS and Linux
-test rounds, so every item is tied to something a tester actually hit.
+Status: implemented on 2026-12-16 (see "What landed" at the bottom); the list
+below is kept as the original plan. Written after the macOS and Linux test
+rounds, so every item is tied to something a tester actually hit.
 
 ## 1. Constraints that shape the design
 
@@ -218,3 +219,42 @@ days) gives most of the visible improvement; U4, U5, U7, U8 follow.
    green on all three platforms; the 30-item agent brief still passes.
 4. Startup and idle RSS do not get worse than the measured baseline (650 ms /
    226 MB app on Linux software rendering; 61 MB app on macOS).
+
+
+## 7. What landed
+
+- **U0** `browser/theme.rs`: dark and light token sets, `appearance.theme`
+  (`dark` / `light`) and `appearance.accent` (`#rrggbb`) in the config,
+  validated; contrast test enforces body >= 7:1 and muted >= 4.5:1 on both
+  schemes. Verified both themes in the shell.
+- **U1** `browser/icons.rs`: 26 vector icons drawn with the egui painter
+  (back, forward, reload, stop, find, dark, tabs, split, container, plus,
+  close, lock, globe, warning, download, history, bookmark, vault, reader, pip,
+  pause, play, check, private, chevrons). No font asset, no tofu.
+- **U2** Tab strip: 32px hand-painted tabs, host-monogram favicon slot,
+  container stripe on the edge, accent underline on the active tab, moon icon
+  for sleeping tabs, close button on hover/active, per-tab list remains inside a
+  scroll area.
+- **U3** Toolbar: 30px icon buttons, omnibox pill with focus ring, security
+  icon by transport (green lock, muted globe for local HTTP, warning for plain
+  HTTP), reader and PiP actions inside the pill, suggestions panel with icons
+  and keyboard up/down/Enter, hover hints shown in the status bar instead of
+  floating tooltips (which the native view would cover).
+- **U4** Panels restyled: shared header (title + count + Close), row painter
+  with icon, muted detail and trailing time, empty states for history,
+  bookmarks, downloads and vault, download progress bar with pause/resume/cancel
+  icons, container chips, vault locked/unlocked layout.
+- **U5** Split chooser panel replaces silently picking the first other tab; 1px
+  divider between panes; vertical sidebar 220px. macOS titlebar untouched (safe
+  eframe/AppKit inset not wired; track below).
+- **U6** Status bar: transient notes clear after 4 s, errors persist, filter
+  pill at the right, engine name muted. Find bar restyled with icon buttons.
+- **U7** Hover/pressed/selected come from the tokens; no per-widget colour
+  literals left in the chrome besides container/private identity colours.
+  Animations and "reduce motion" were not added.
+- **U8** Accent focus ring in the theme, Esc closes the topmost panel, toolbar
+  hints replace tooltips, browser shortcuts already work from inside the page.
+
+Not done: macOS traffic-light inset (needs verifying an eframe 0.38 option on
+the Mac), panel animations, history date grouping (rows show relative time),
+favicon fetching (monograms only).

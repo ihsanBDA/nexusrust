@@ -18,6 +18,7 @@ pub use clock::{Clock, SystemClock};
 pub use config::{
     AppearanceConfig, Config, ConfigStore, DownloadConfig, LiteModeConfig, NetworkConfig,
     PrivacyConfig, ProxyMode, ReaderTheme, ResourceLimits, SleepingTabConfig, TabConfig, TabLayout,
+    ThemePreference,
 };
 pub use error::{ConfigError, IdError, IdParseError, ProfileError, TabError};
 pub use event::{BrowserEvent, EventBus, EventListener, NavigationOutcome};

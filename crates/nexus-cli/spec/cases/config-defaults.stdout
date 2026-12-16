@@ -38,6 +38,7 @@ compress = true
 force_dark = false
 reader_theme = "light"
 default_zoom_percent = 100
+theme = "dark"
 
 [network]
 http3 = true
