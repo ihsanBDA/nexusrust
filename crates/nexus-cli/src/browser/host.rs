@@ -9,7 +9,7 @@ use std::sync::Mutex;
 
 use eframe::egui;
 use nexus_core::TabId;
-use nexus_engine::{LoadEvent, NewWindowAction, WebViewHost};
+use nexus_engine::{LoadEvent, MediaKind, MediaStream, NewWindowAction, WebViewHost};
 use url::Url;
 
 /// One thing the engine reported.
@@ -49,6 +49,13 @@ pub enum HostEvent {
         tab: TabId,
         /// Shortcut name, e.g. `ctrl+t`.
         name: String,
+    },
+    /// The page declared a playable media element.
+    MediaFound {
+        /// Owning tab.
+        tab: TabId,
+        /// The stream the page exposed.
+        stream: MediaStream,
     },
     /// A favicon finished downloading in the background.
     Favicon {
@@ -133,8 +140,8 @@ impl WebViewHost for HostBridge {
         false
     }
 
-    fn on_media_found(&self, _tab: TabId, _stream: nexus_engine::MediaStream) {
-        // No media sniffer in Phase 1; the PiP window arrives in Phase 3.
+    fn on_media_found(&self, tab: TabId, stream: MediaStream) {
+        self.push(HostEvent::MediaFound { tab, stream });
     }
 
     fn on_ipc(&self, tab: TabId, message: String) {
@@ -143,6 +150,25 @@ impl WebViewHost for HostBridge {
                 tab,
                 name: name.to_owned(),
             });
+        } else if let Some(payload) = message.strip_prefix("media:") {
+            // `kind|mime|url`; the URL itself may contain `|`, so split twice.
+            let mut parts = payload.splitn(3, '|');
+            let kind = parts.next().unwrap_or("video");
+            let mime = parts.next().unwrap_or("").to_owned();
+            if let Some(url) = parts.next().and_then(|raw| Url::parse(raw).ok()) {
+                self.on_media_found(
+                    tab,
+                    MediaStream {
+                        url,
+                        mime,
+                        kind: if kind == "audio" {
+                            MediaKind::Audio
+                        } else {
+                            MediaKind::Video
+                        },
+                    },
+                );
+            }
         }
     }
 

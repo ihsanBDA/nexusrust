@@ -164,6 +164,8 @@ struct Browser {
     http_client: Arc<dyn HttpClient>,
     /// Decoded favicons by host.
     favicons: HashMap<String, egui::TextureHandle>,
+    /// Media streams discovered per tab, deduplicated by URL.
+    media: HashMap<TabId, Vec<nexus_engine::MediaStream>>,
     /// Hosts whose favicon fetch is already running.
     favicon_inflight: HashSet<String>,
     /// Sandboxed WASM plugins loaded from `<profile>/plugins`.
@@ -294,6 +296,7 @@ impl Browser {
             http_client,
             favicons: HashMap::new(),
             favicon_inflight: HashSet::new(),
+            media: HashMap::new(),
             plugins,
             plugin_problem,
             hover_hint: None,
@@ -826,6 +829,19 @@ impl Browser {
             }
         );
         self.note(message);
+    }
+
+    /// Asks the page to report its video and audio elements (and any that a
+    /// script adds later); the reply arrives as [`HostEvent::MediaFound`].
+    fn scan_media(&mut self, tab: TabId) {
+        let script = nexus_ui::media_scan_script();
+        let mut result = Ok(());
+        self.with_view(Some(tab), |view| {
+            result = view.eval(&script);
+        });
+        if let Err(err) = result {
+            self.status = err.to_string();
+        }
     }
 
     /// Fetches `/favicon.ico` for the tab's host once. The download runs on a
@@ -1398,6 +1414,7 @@ impl Browser {
         }
         self.private_tabs.remove(&tab);
         self.loading.remove(&tab);
+        self.media.remove(&tab);
         self.panes.retain(|pane| *pane != tab);
         if self.panes.is_empty() {
             if let Some(next) = self.tabs.active() {
@@ -1699,6 +1716,17 @@ impl Browser {
                 }
                 HostEvent::Download { tab, url } => self.start_download(tab, url),
                 HostEvent::Shortcut { name, .. } => self.handle_shortcut(&name),
+                HostEvent::MediaFound { tab, stream } => {
+                    let list = self.media.entry(tab).or_default();
+                    if !list.iter().any(|existing| existing.url == stream.url) {
+                        let what = match stream.kind {
+                            nexus_engine::MediaKind::Video => "video",
+                            nexus_engine::MediaKind::Audio => "audio",
+                        };
+                        list.push(stream);
+                        self.note(format!("{what} detected  ·  :pip or the PiP button"));
+                    }
+                }
                 HostEvent::Favicon { host, bytes } => {
                     self.favicon_inflight.remove(&host);
                     if let Ok(image) = image::load_from_memory(&bytes) {
@@ -1754,6 +1782,7 @@ impl Browser {
                 self.autofill(tab);
                 self.notify_plugins(tab);
                 self.request_favicon(tab);
+                self.scan_media(tab);
             }
             LoadEvent::Failed { url, message } => {
                 self.loading.remove(&tab);
@@ -2561,8 +2590,16 @@ impl Browser {
                         {
                             self.toggle_reader(tab);
                         }
+                        let has_media = active.is_some_and(|tab| {
+                            self.media.get(&tab).is_some_and(|list| !list.is_empty())
+                        });
+                        let pip_hint = if has_media {
+                            "Picture-in-picture (media detected)  ·  :pip"
+                        } else {
+                            "Picture-in-picture  ·  :pip"
+                        };
                         if self
-                            .mini_icon_button(ui, Icon::Pip, "Picture-in-picture  ·  :pip", false)
+                            .mini_icon_button(ui, Icon::Pip, pip_hint, has_media)
                             .clicked()
                             && let Some(tab) = active
                         {

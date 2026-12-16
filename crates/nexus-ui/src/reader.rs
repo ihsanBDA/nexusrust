@@ -167,6 +167,38 @@ pub fn lite_mode_script(css: &str) -> String {
     )
 }
 
+/// Script that reports playable media elements to the host.
+///
+/// Runs on page load and then observes the DOM, so a video added later by a
+/// script is reported too. Messages look like `media:video|video/mp4|https://…`.
+#[must_use]
+pub fn media_scan_script() -> String {
+    r#"(() => {
+  if (!window.ipc || !window.ipc.postMessage) return;
+  const report = () => {
+    const post = (el, kind) => {
+      const src = el.currentSrc || el.src || '';
+      if (!src) return;
+      window.ipc.postMessage('media:' + kind + '|' + (el.type || '') + '|' + src);
+    };
+    document.querySelectorAll('video').forEach((el) => post(el, 'video'));
+    document.querySelectorAll('audio').forEach((el) => post(el, 'audio'));
+  };
+  if (!window.__nexusMedia) {
+    window.__nexusMedia = true;
+    const root = document.documentElement || document;
+    try {
+      new MutationObserver(report).observe(root, { childList: true, subtree: true });
+    } catch (error) {
+      /* observe is best effort; the initial report still runs */
+    }
+    document.addEventListener('loadedmetadata', report, true);
+  }
+  report();
+})();"#
+        .to_owned()
+}
+
 /// Minimum playing rate accepted by [`clamp_rate`].
 pub const MIN_RATE: f32 = 0.25;
 /// Maximum playing rate accepted by [`clamp_rate`].
@@ -240,6 +272,14 @@ mod tests {
         assert!(reader_css(true, false, 700).contains("#14171a"));
         assert!(reader_css(false, true, 700).contains("#f4ecd8"));
         assert!(reader_css(false, false, 700).contains("#ffffff"));
+    }
+
+    #[test]
+    fn the_media_scan_reports_video_and_audio() {
+        let script = media_scan_script();
+        assert!(script.contains("media:' + kind"));
+        assert!(script.contains("querySelectorAll('video')"));
+        assert!(script.contains("MutationObserver"));
     }
 
     #[test]

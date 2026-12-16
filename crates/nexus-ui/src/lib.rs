@@ -23,7 +23,7 @@ pub use omnibox::{
 };
 pub use pip::PipState;
 pub use reader::{
-    READER_ROOT_ID, clamp_rate, lite_mode_css, lite_mode_script, pip_script, place_pip, reader_css,
-    reader_script,
+    READER_ROOT_ID, clamp_rate, lite_mode_css, lite_mode_script, media_scan_script, pip_script,
+    place_pip, reader_css, reader_script,
 };
 pub use sidebar::SidebarPanel;
