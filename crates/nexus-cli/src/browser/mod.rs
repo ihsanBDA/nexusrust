@@ -727,7 +727,15 @@ impl Browser {
                         {
                             action = Some((what, row.id));
                         }
-                        if ui.small_button("Cancel").clicked() {
+                        // Cancel deletes the file, so it is only offered while
+                        // there is still a transfer to abandon. A finished entry
+                        // previously showed Cancel and clicking it removed the
+                        // downloaded file.
+                        let active = matches!(
+                            row.state,
+                            DownloadState::Queued | DownloadState::Running | DownloadState::Paused
+                        );
+                        if active && ui.small_button("Cancel").clicked() {
                             action = Some((DownloadIdAction::Cancel, row.id));
                         }
                     });
@@ -1618,7 +1626,11 @@ impl Browser {
             if response.changed() {
                 self.refresh_suggestions();
             }
-            if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+            // Enter submits whether egui reports focus as still held or already
+            // released on this frame: the two orderings differ between platforms
+            // and window-focus transitions, and only one of them used to work.
+            let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
+            if enter && (response.has_focus() || response.lost_focus()) {
                 self.submit_omnibox(actions);
             }
 

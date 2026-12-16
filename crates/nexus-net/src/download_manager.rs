@@ -490,6 +490,18 @@ impl DownloadManager for HttpDownloads {
 
     fn cancel(&self, id: DownloadId) -> Result<(), NetError> {
         let entry = self.lookup(id)?;
+        // A finished download is not cancelled: deleting a completed file is
+        // the user's business, not a stray click on a stale button.
+        if matches!(
+            entry.state(),
+            DownloadState::Completed | DownloadState::Failed(_) | DownloadState::Cancelled
+        ) {
+            return Err(NetError::InvalidTransition {
+                id,
+                action: "cancel",
+                state: entry.state(),
+            });
+        }
         entry.cancel.store(true, Ordering::Relaxed);
         entry.pause.store(false, Ordering::Relaxed);
         let part = part_path(&entry.spec.destination);
@@ -805,6 +817,32 @@ mod tests {
         let written = std::fs::read(&destination).expect("read");
         assert_eq!(written.len(), BODY.len());
         assert_eq!(written, BODY);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancelling_a_finished_download_is_refused() {
+        static BODY: &[u8] = b"done";
+        let addr = range_server(BODY);
+        let dir = scratch("cancel-done");
+        let destination = dir.join("done.txt");
+        let manager = manager();
+        let id = manager
+            .enqueue(DownloadSpec {
+                url: url::Url::parse(&format!("http://{addr}/done.txt")).expect("url"),
+                destination: destination.clone(),
+                segments: 1,
+                expected_sha256: None,
+                referrer: None,
+                limit_bps: None,
+            })
+            .expect("enqueue");
+        assert_eq!(wait_done(&manager, id), DownloadState::Completed);
+        assert!(matches!(
+            manager.cancel(id),
+            Err(NetError::InvalidTransition { .. })
+        ));
+        assert!(destination.exists(), "a completed file must survive");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

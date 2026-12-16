@@ -79,7 +79,7 @@ enum Command {
     /// Print the effective configuration as TOML.
     Config {
         /// Config file to load instead of the built-in defaults.
-        #[arg(long)]
+        #[arg(long, alias = "config")]
         path: Option<PathBuf>,
     },
 }
