@@ -21,7 +21,11 @@ and the remaining features arrive phase by phase; see
   switcher colours the tabs by container. Per-container fingerprint noise on
   canvas, audio, WebGL strings, core count and timezone.
 - Storage: `redb` history (`:history`), bookmarks (Ctrl+D, `:bookmarks`), and an
-  encrypted password vault (`:vault`) with Argon2id + XChaCha20-Poly1305.
+  encrypted password vault (`:vault`) with Argon2id + XChaCha20-Poly1305, plus
+  login autofill from an unlocked vault.
+- Client: `hyper` + `rustls` (HTTP/2 via ALPN) for downloads and update checks.
+- Platforms verified: Linux (WebKitGTK + software Vulkan under Xvfb) and macOS
+  arm64 (WKWebView). Windows compiles; runtime test pending.
 - Verification: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
 - Spec cases for the CLI diagnostics surface pass; they need the approval step
   below before `spec check` calls the app done.
@@ -53,6 +57,24 @@ Approve the behavioural cases (the user's step, not the agent's):
 rust-anything spec approve crates/nexus-cli
 rust-anything spec check crates/nexus-cli
 ```
+
+## Website, releases and deployment
+
+- `website/` — static site with no build step (home, downloads, docs, changelog).
+  `downloads.html` renders from `/releases/latest.json`, so a new version needs
+  no HTML edit.
+- `scripts/release/generate-manifest.sh` — hashes every artefact in
+  `/var/www/nexusrust/releases/v<version>/`, writes `SHA256SUMS` and
+  `latest.json` for the site and the desktop auto-updater.
+- `.github/workflows/release.yml` — tag `v<version>` builds Windows, macOS and
+  Linux, packages `.msi`, `.dmg`, `.AppImage`, `.deb` and `.rpm`, and publishes
+  the release with the manifest.
+- `deploy/` — `setup-proxmox-lxc.sh` (unprivileged Debian 12 LXC with nginx and
+  cloudflared), `nginx-nexusrust.conf` (vhost for `nexusrust.defortz.my.id`),
+  and `deploy-web.sh` (publish site, refresh manifest, reload nginx).
+
+Runbooks: [`scripts/release/README.md`](scripts/release/README.md),
+[`deploy/README.md`](deploy/README.md).
 
 ## Layout
 
