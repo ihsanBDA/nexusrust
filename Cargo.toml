@@ -7,6 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MPL-2.0"
+authors = ["ihsanBDA <169064335+ihsanBDA@users.noreply.github.com>"]
 
 [workspace.dependencies]
 # Shared, pinned once. Heavy engine/render dependencies are added per phase,

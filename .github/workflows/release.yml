@@ -6,7 +6,7 @@ name: release
 # asset list is exactly what /var/www/nexusrust/releases/v<version>/ expects.
 #
 # One-time local step to enable the .msi: `cargo wix init -p nexus-cli`
-# creates wix/main.wxs. Without that file the Windows job still ships the
+# creates crates/nexus-cli/wix/main.wxs. Without that file the Windows job still ships the
 # portable zip and fails the release on purpose (an installer was requested).
 
 on:
@@ -102,8 +102,10 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
-          rustup target add x86_64-pc-windows-msvc
-          cargo build --release -p nexus-cli --bin nexus --target x86_64-pc-windows-msvc
+          # Host toolchain on windows-latest is x86_64-pc-windows-msvc; building
+          # without --target puts the exe at target\release\nexus.exe, where
+          # `cargo wix --no-build` expects it.
+          cargo build --release -p nexus-cli --bin nexus
 
       - name: Windows packaging
         if: matrix.platform == 'windows'
@@ -114,27 +116,27 @@ jobs:
           $ErrorActionPreference = "Stop"
           $dist = "dist"
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
-          $exe = "target\x86_64-pc-windows-msvc\release\nexus.exe"
+          $exe = "target\release\nexus.exe"
           if (!(Test-Path $exe)) { throw "missing $exe" }
 
           # Portable archive: binary + licence + readme, no registry writes.
           $stage = Join-Path $env:RUNNER_TEMP "portable"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item $exe (Join-Path $stage "NexusRust.exe")
-          Copy-Item README.md, ARCHITECTURE.md -Destination $stage -ErrorAction SilentlyContinue
+          Copy-Item README.md, ARCHITECTURE.md, LICENSE -Destination $stage -ErrorAction SilentlyContinue
           Compress-Archive -Path (Join-Path $stage "*") `
             -DestinationPath "$dist/NexusRust-$env:VERSION-x86_64-portable.zip" -Force
 
           # MSI through cargo-wix. wix/main.wxs is committed once, locally,
           # with `cargo wix init -p nexus-cli`.
-          if (Test-Path "wix/main.wxs") {
+          if (Test-Path "crates/nexus-cli/wix/main.wxs") {
             cargo install cargo-wix --locked --version "^0.3"
             cargo wix -p nexus-cli --no-build --nocapture
             $msi = Get-ChildItem "target\wix" -Filter *.msi | Select-Object -First 1
             if (!$msi) { throw "cargo-wix produced no .msi" }
             Move-Item $msi.FullName "$dist/NexusRust-$env:VERSION-x86_64.msi"
           } else {
-            Write-Error "wix/main.wxs is missing: run `cargo wix init -p nexus-cli` and commit it. Refusing to release without the .msi."
+            Write-Error "crates/nexus-cli/wix/main.wxs is missing: run `cargo wix init -p nexus-cli` and commit it. Refusing to release without the .msi."
           }
 
       # ---------------- macOS ----------------
@@ -333,7 +335,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.platform }}
+          key: publish
 
       - name: Resolve version
         id: ver

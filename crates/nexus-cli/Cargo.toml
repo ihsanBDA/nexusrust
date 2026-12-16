@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+authors.workspace = true
 
 [[bin]]
 name = "nexus"
@@ -71,3 +72,7 @@ unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
 todo = "warn"
+
+[package.metadata.wix]
+# MPL-2.0 is not a cargo-wix built-in EULA; the licence file ships with the bundle.
+eula = false
