@@ -290,6 +290,18 @@ Gotcha worth writing down: `tar -x` restores original mtimes, so a source sync
 followed by `cargo build` quietly reuses stale artefacts. Touch the tree after
 extracting, or `cargo clean -p <crate>`.
 
+Retest closeout (2026-12-16): the macOS GUI brief finished with 30 pass and
+the one remaining "fail" (M3, `tabs restored` on an old profile) re-verified
+against a fresh profile (`tabs restored: 0`). The Windows GUI brief passed after
+three rounds; the fixes it forced are the https/i18n set, the WebView2 init
+stylesheet timing (`style_script` and the lite-mode script now wait for
+DOMContentLoaded when no element exists yet), the omnibox Enter focus ordering,
+and Cancel no longer deleting a finished download. Test suites: Linux 205,
+macOS 206 (one macOS-only test), Windows 205. On Windows the WebView2 child
+window keeps OS keyboard focus, so an automation harness has to focus the host
+window before clicking or typing; a person clicking the window does the same
+thing by activating it.
+
 The honest conclusion: on this VM the two headline gates are **not met**. Cold
 start is 650 ms against a 500 ms gate and the Linux process tree is ~519 MB
 against a 150 MB idle gate; both numbers come from a software rasteriser with no
