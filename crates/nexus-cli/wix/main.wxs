@@ -131,7 +131,45 @@
                     </Directory>
                 </Directory>
             </Directory>
+            <Directory Id='ProgramMenuFolder'/>
+            <Directory Id='DesktopFolder'/>
         </Directory>
+
+        <DirectoryRef Id='ProgramMenuFolder'>
+            <Component Id='ApplicationStartMenuShortcut' Guid='*'>
+                <Shortcut
+                    Id='StartMenuShortcut'
+                    Name='NexusRust'
+                    Description='Lean, private, Rust-native desktop browser'
+                    Target='[#exe0]'
+                    WorkingDirectory='Bin'/>
+                <RegistryValue
+                    Root='HKLM'
+                    Key='Software\NexusRust'
+                    Name='StartMenuShortcut'
+                    Type='integer'
+                    Value='1'
+                    KeyPath='yes'/>
+            </Component>
+        </DirectoryRef>
+
+        <DirectoryRef Id='DesktopFolder'>
+            <Component Id='ApplicationDesktopShortcut' Guid='*'>
+                <Shortcut
+                    Id='DesktopShortcut'
+                    Name='NexusRust'
+                    Description='Lean, private, Rust-native desktop browser'
+                    Target='[#exe0]'
+                    WorkingDirectory='Bin'/>
+                <RegistryValue
+                    Root='HKLM'
+                    Key='Software\NexusRust'
+                    Name='DesktopShortcut'
+                    Type='integer'
+                    Value='1'
+                    KeyPath='yes'/>
+            </Component>
+        </DirectoryRef>
 
         <Feature
             Id='Binaries'
@@ -150,6 +188,8 @@
             <!--<ComponentRef Id='License'/>-->
 
             <ComponentRef Id='binary0'/>
+            <ComponentRef Id='ApplicationStartMenuShortcut'/>
+            <ComponentRef Id='ApplicationDesktopShortcut'/>
 
             <Feature
                 Id='Environment'
