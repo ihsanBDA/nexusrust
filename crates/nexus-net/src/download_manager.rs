@@ -314,8 +314,12 @@ fn run(
     save_lock: Arc<Mutex<()>>,
     entry: Arc<Entry>,
 ) {
+    // A pause requested while the entry was still Queued must not be lost by
+    // the worker starting: resume() already clears the flag before spawning.
+    if entry.state() == DownloadState::Paused {
+        return;
+    }
     entry.set_state(DownloadState::Running);
-    entry.pause.store(false, Ordering::Relaxed);
     let result = transfer(&client, &entry, &entries, state_path.as_deref(), &save_lock);
     entry.active.store(0, Ordering::Relaxed);
     match result {
