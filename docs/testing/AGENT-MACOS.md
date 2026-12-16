@@ -15,6 +15,12 @@ change the source tree, do not commit anything.
 - **The window must be launched from a local Terminal session (Aqua).** A
   process started over SSH may run but cannot show a window. If you are on SSH
   only, run the CLI checks and mark the GUI checks `BLOCKED`.
+- **Local Network permission (macOS 15+).** The browser now sends every request
+  through its in-process filtering proxy, and its downloader dials the origin
+  itself. Both count as local-network access when the target is a LAN address
+  like `192.168.18.100`. macOS asks once; allow it for your terminal app under
+  System Settings → Privacy & Security → Local Network. Without it, LAN pages
+  and downloads fail with a connect error while loopback and internet work.
 - Test origin (Linux host on the LAN): `http://192.168.18.100:18080` and
   `http://192.168.18.100:18082` (Tailscale fallback: `http://100.67.24.122:...`).
   Check `curl -sI http://192.168.18.100:18080/index.html` first. If it does not

@@ -9,7 +9,8 @@ change the source tree, do not commit anything.
 - Source: `C:\work` (throwaway copy; the canonical tree is on the Linux host).
 - Binary: `C:\work\target\release\nexus.exe`
 - Toolchain: rust 1.100.1 (`%USERPROFILE%\.cargo\bin`), VS 18 Build Tools.
-- Profile created by the app: `%USERPROFILE%\.local\share\nexus`
+- Profile created by the app: `%LOCALAPPDATA%\nexus` (for `adminremote`:
+  `C:\Users\adminremote\AppData\Local\nexus`)
 - WebView2 runtime: 158.x (already installed).
 - **GUI checks require the interactive RDP session.** SSH lands in session 0,
   which has no desktop: the window fails with `Invalid surface`. If you are not
@@ -58,7 +59,7 @@ $bmp.Save("C:\work\test-evidence\step3.png")
 | W2 | workspace tests | `cd C:\work; cargo test --workspace` | `test result: ok` on every suite, 0 failed, 199 passed in total |
 | W3 | headless start | `.\target\release\nexus.exe --no-window` | `config: ok`, `tabs restored: 0`, `filters: 1 lists, 49 rules` |
 | W4 | diagnostics | `.\target\release\nexus.exe doctor` | `target: x86_64-windows`, `engine: WebView2`, `request interception: loopback proxy` |
-| W5 | profile created | `Test-Path $env:USERPROFILE\.local\share\nexus\session.redb` | `True` |
+| W5 | profile created | `Test-Path "$env:LOCALAPPDATA\nexus\session.redb"` | `True` |
 | W6 | no telemetry strings | `Select-String -Path C:\work\crates\**\*.rs -Pattern 'analytics\|telemetry\|sentry'` | only comments/docs, no client code |
 
 If `cargo test` fails after a source sync, note the error; a known trap is stale
@@ -83,7 +84,7 @@ Start: `cd C:\work; .\target\release\nexus.exe --url http://192.168.18.100:18080
 | W17 | fingerprint | open `/fp.html` in two different containers | cores / timezone / WebGL strings / canvas hash differ |
 | W18 | ad filter | open `/page3.html` | status bar `1 blocked`, the ad image slot stays empty |
 | W19 | HTTPS-only | type `http://example.com` | address becomes `https://example.com` |
-| W20 | download | open `http://192.168.18.100:18082/blob.bin` | Downloads panel shows progress, then the file appears in `%USERPROFILE%\.local\share\nexus\Downloads\blob.bin`, size 1048576, `Get-FileHash -Algorithm SHA256` matches the digest above |
+| W20 | download | open `http://192.168.18.100:18082/blob.bin` | Downloads panel shows progress, then the file appears in `%LOCALAPPDATA%\nexus\Downloads\blob.bin`, size 1048576, `Get-FileHash -Algorithm SHA256` matches the digest above |
 | W21 | download pause/resume | download again, hit `Pause` then `Resume` | file completes, digest still matches |
 | W22 | vault | `:vault`, set a master password, `Save this page`, then reload `/login.html` | login saved; with the vault open the form fills itself |
 | W23 | session restore | kill the process, relaunch with no URL | previous tabs come back |
