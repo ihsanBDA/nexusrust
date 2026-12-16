@@ -2528,6 +2528,7 @@ dependencies = [
  "gtk",
  "nexus-core",
  "nexus-engine",
+ "nexus-ext",
  "nexus-net",
  "nexus-privacy",
  "nexus-storage",
@@ -2564,6 +2565,7 @@ version = "0.1.0"
 dependencies = [
  "nexus-core",
  "serde",
+ "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "wasmi",
