@@ -92,8 +92,9 @@ impl Theme {
         theme
     }
 
-    /// Applies the tokens to an egui context.
-    pub fn apply(&self, ctx: &egui::Context) {
+    /// Applies the tokens to an egui context. `reduce_motion` removes the
+    /// transitions instead of animating them.
+    pub fn apply(&self, ctx: &egui::Context, reduce_motion: bool) {
         let mut visuals = if self.dark {
             Visuals::dark()
         } else {
@@ -136,6 +137,7 @@ impl Theme {
         ctx.set_visuals(visuals);
 
         ctx.all_styles_mut(|style| {
+            style.animation_time = if reduce_motion { 0.0 } else { 0.12 };
             style.spacing.item_spacing = egui::vec2(8.0, 6.0);
             style.spacing.button_padding = egui::vec2(8.0, 4.0);
             style.spacing.interact_size.y = 28.0;

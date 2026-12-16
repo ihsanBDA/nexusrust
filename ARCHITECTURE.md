@@ -332,6 +332,18 @@ keyboard suggestions, restyled panels with empty states and a download progress
 bar, split chooser, transient status notes and a filter pill. New config keys:
 `appearance.theme` (`dark`/`light`) and `appearance.accent` (`#rrggbb`).
 
+Proxy routing landed: `ProxyRouterTable` maps a scope (container, private) to
+a `ProxyMode` with per-container overrides and an optional private-tab mode.
+The shell builds it from `privacy.proxy` and each container's `proxy`; a view
+whose route is HTTP or SOCKS5 is created with that proxy via `ViewSpec.proxy`
+(`ViewProxy::Http` / `ViewProxy::Socks5`), and `ProxyMode::Tor` points at
+`127.0.0.1:9050` (system Tor; no embedded `arti`). An external proxy cannot be
+chained behind the loopback filter proxy, so such tabs show
+`external proxy · filter off` in the status bar, and the browser's own HTTP
+client (downloads, favicons) still refuses non-direct proxy modes. Config
+validation requires `host:port` for HTTP/SOCKS5 proxy URLs. Animations follow
+`appearance.reduce_motion`.
+
 ## 6. Benchmark gates
 
 Measured by a harness in `nexus-cli` (Phase 1), not by feel. Linux uses
@@ -385,9 +397,12 @@ A regression over a gate blocks a release; it does not "pass with a note".
   token bucket are in-tree.
 - Every heavy dependency is named in the phase that needs it, with the reason
   in the pull request. Nothing heavy is in Phase 0 on purpose.
-- `unsafe_code = "forbid"` at workspace level. If a platform binding needs it,
-  it goes in a single module with a `// SAFETY:` comment and an explicable
-  reason, and the lint is `expect`ed there only.
+- `unsafe_code = "forbid"` at workspace level. The `nexus-cli` package
+  overrides it to `deny` because `GetProcessMemoryInfo` has no safe binding.
+  That call lives in a single function with a `// SAFETY:` comment
+  (`crates/nexus-cli/src/memory.rs::windows_rss_mb`); everything else is safe
+  Rust. If a second unsafe site appears, split it into its own crate instead
+  of widening this.
 
 ## 9. Open decisions
 

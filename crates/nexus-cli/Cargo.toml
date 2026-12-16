@@ -49,8 +49,25 @@ pollster.workspace = true
 
 # wry drives WebKitGTK inside a GTK window, so the shell owns the GTK main
 # loop on Linux. Same versions wry links against.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = { version = "0.19", optional = true }
 
-[lints]
-workspace = true
+# Same workspace lints, but `unsafe_code = "deny"` because only
+# `src/memory.rs::windows_rss_mb` is allowed unsafety (see ARCHITECTURE.md).
+# Every other crate keeps `forbid`.
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"

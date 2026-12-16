@@ -25,7 +25,7 @@ use wry::{
 use crate::error::EngineError;
 use crate::view::{
     EngineCapabilities, FindOptions, HistoryState, LoadEvent, NewWindowAction, Screenshot,
-    ViewBounds, ViewSpec, WebViewBackend, WebViewFactory, WebViewHost,
+    ViewBounds, ViewProxy, ViewSpec, WebViewBackend, WebViewFactory, WebViewHost,
 };
 
 /// Stylesheet applied when force-dark is on. Media keeps its own colours.
@@ -217,9 +217,22 @@ impl<W: HasWindowHandle> WebViewFactory for WryFactory<W> {
             builder = builder.with_data_store_identifier(partition_identifier(&spec.partition));
         }
         if let Some(proxy) = &spec.proxy {
-            let host = proxy.host_str().unwrap_or("127.0.0.1").to_owned();
-            let port = proxy.port_or_known_default().unwrap_or(8080).to_string();
-            builder = builder.with_proxy_config(ProxyConfig::Http(ProxyEndpoint { host, port }));
+            let (url, socks) = match proxy {
+                ViewProxy::Http(url) => (url, false),
+                ViewProxy::Socks5(url) => (url, true),
+            };
+            let host = url.host_str().unwrap_or("127.0.0.1").to_owned();
+            let default_port = if socks { 1080 } else { 8080 };
+            let port = url
+                .port_or_known_default()
+                .unwrap_or(default_port)
+                .to_string();
+            let endpoint = ProxyEndpoint { host, port };
+            builder = builder.with_proxy_config(if socks {
+                ProxyConfig::Socks5(endpoint)
+            } else {
+                ProxyConfig::Http(endpoint)
+            });
         }
         if let Some(url) = &spec.url {
             builder = builder.with_url(url.as_str());

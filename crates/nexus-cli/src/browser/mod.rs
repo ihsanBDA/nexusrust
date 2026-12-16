@@ -19,16 +19,18 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
-use nexus_core::{Config, ContainerId, ProfileId, Tab, TabId, TabLayout, TabManager, TabState};
+use nexus_core::{
+    Config, ContainerId, ProfileId, ProxyMode, Tab, TabId, TabLayout, TabManager, TabState,
+};
 use nexus_engine::{
-    EngineError, FindOptions, LoadEvent, ViewBounds, ViewSpec, WebViewBackend, WebViewFactory,
-    WryFactory,
+    EngineError, FindOptions, LoadEvent, ViewBounds, ViewProxy, ViewSpec, WebViewBackend,
+    WebViewFactory, WryFactory,
 };
 use nexus_ext::{PluginHook, PluginRuntime, WasmPlugins, load_plugins};
 use nexus_net::{
     AdblockFilter, DownloadManager, DownloadSpec, DownloadState, FilterEngine, FilteringProxy,
     HttpClient, HttpDownloads, HttpRequest, HttpsDecision, HttpsOnly, HyperClient, ProxyOptions,
-    load_dir, load_starter,
+    ProxyRouter, ProxyRouterTable, ProxyScope, load_dir, load_starter,
 };
 use nexus_privacy::{
     Container, ContainerStore, DefaultFingerprintPolicy, FingerprintPolicy, partition_key,
@@ -166,6 +168,10 @@ struct Browser {
     favicons: HashMap<String, egui::TextureHandle>,
     /// Media streams discovered per tab, deduplicated by URL.
     media: HashMap<TabId, Vec<nexus_engine::MediaStream>>,
+    /// Per-container and global proxy choices from the config and containers.
+    proxy_router: ProxyRouterTable,
+    /// Tabs whose views use an external proxy instead of the filtering proxy.
+    external_proxy_tabs: HashSet<TabId>,
     /// Hosts whose favicon fetch is already running.
     favicon_inflight: HashSet<String>,
     /// Sandboxed WASM plugins loaded from `<profile>/plugins`.
@@ -196,7 +202,7 @@ impl Browser {
         start_url: Option<Url>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let theme = Theme::for_config(config.appearance.theme, config.appearance.accent.as_deref());
-        theme.apply(&cc.egui_ctx);
+        theme.apply(&cc.egui_ctx, config.appearance.reduce_motion);
 
         let host = Arc::new(HostBridge::new(cc.egui_ctx.clone()));
         let ctx = cc.egui_ctx.clone();
@@ -265,6 +271,12 @@ impl Browser {
         };
         let filter_problem = filter_problem.or(proxy_problem);
 
+        let mut proxy_router = ProxyRouterTable::new(config.privacy.proxy.clone());
+        for container in &containers {
+            if let Some(mode) = &container.proxy {
+                proxy_router.set_container(container.id, Some(mode.clone()));
+            }
+        }
         let mut browser = Self {
             config,
             host,
@@ -297,6 +309,8 @@ impl Browser {
             favicons: HashMap::new(),
             favicon_inflight: HashSet::new(),
             media: HashMap::new(),
+            proxy_router,
+            external_proxy_tabs: HashSet::new(),
             plugins,
             plugin_problem,
             hover_hint: None,
@@ -1415,6 +1429,7 @@ impl Browser {
         self.private_tabs.remove(&tab);
         self.loading.remove(&tab);
         self.media.remove(&tab);
+        self.external_proxy_tabs.remove(&tab);
         self.panes.retain(|pane| *pane != tab);
         if self.panes.is_empty() {
             if let Some(next) = self.tabs.active() {
@@ -1472,7 +1487,8 @@ impl Browser {
         // Under memory pressure the idle timer is ignored: the oldest
         // background tabs go first, and the ceiling is enforced rather than
         // hoped for.
-        let pressure = memory_pressure_mb().is_some_and(|rss| rss > self.config.limits.ram_mb);
+        let pressure =
+            crate::memory::memory_pressure_mb().is_some_and(|rss| rss > self.config.limits.ram_mb);
         let idle = if pressure {
             std::time::Duration::from_secs(1)
         } else {
@@ -1516,6 +1532,40 @@ impl Browser {
             return Err(EngineError::ViewNotFound(tab));
         };
         let private = self.private_tabs.contains(&tab);
+        // An external proxy (HTTP or SOCKS5) cannot be chained behind the
+        // loopback filter proxy, so a view routed through one is unfiltered
+        // and the status bar says so.
+        let scope = ProxyScope {
+            container: Some(entry.container),
+            private,
+        };
+        let route = self.proxy_router.route(&scope).unwrap_or(ProxyMode::Direct);
+        let (proxy, external) = match route {
+            ProxyMode::Direct => (self.proxy_url.clone().map(ViewProxy::Http), false),
+            ProxyMode::Http { url } => (
+                Url::parse(&format!("http://{url}"))
+                    .ok()
+                    .map(ViewProxy::Http),
+                true,
+            ),
+            ProxyMode::Socks5 { url } => (
+                Url::parse(&format!("socks5://{url}"))
+                    .ok()
+                    .map(ViewProxy::Socks5),
+                true,
+            ),
+            ProxyMode::Tor => (
+                Url::parse("socks5://127.0.0.1:9050")
+                    .ok()
+                    .map(ViewProxy::Socks5),
+                true,
+            ),
+        };
+        if external {
+            self.external_proxy_tabs.insert(tab);
+        } else {
+            self.external_proxy_tabs.remove(&tab);
+        }
         let spec = ViewSpec {
             tab,
             profile: self.profile,
@@ -1528,7 +1578,7 @@ impl Browser {
             bounds: ViewBounds::default(),
             zoom_percent: self.config.appearance.default_zoom_percent,
             force_dark: self.config.appearance.force_dark,
-            proxy: self.proxy_url.clone(),
+            proxy,
             scripts: {
                 let mut scripts = Vec::new();
                 if self.config.privacy.fingerprint_protection {
@@ -2183,10 +2233,13 @@ impl Browser {
         );
         let painter = ui.painter().clone();
 
+        let hover_t = ui
+            .ctx()
+            .animate_bool(response.id.with("hover"), response.hovered());
         let fill = if is_active {
             theme.bg_chrome
-        } else if response.hovered() {
-            theme.bg_hover
+        } else if hover_t > 0.0 {
+            theme.bg_hover.gamma_multiply(hover_t)
         } else {
             egui::Color32::TRANSPARENT
         };
@@ -3410,37 +3463,6 @@ fn js_quote(value: &str) -> String {
     }
     escaped.push('"');
     escaped
-}
-
-/// Resident set size of this process, in MiB.
-///
-/// Linux reads `/proc`, macOS asks `ps`. Windows has no cheap std-only path, so
-/// it reports `None` and the governor simply does not fire there; the tab timer
-/// still applies.
-fn memory_pressure_mb() -> Option<u32> {
-    #[cfg(target_os = "linux")]
-    {
-        let status = std::fs::read_to_string("/proc/self/status").ok()?;
-        let line = status.lines().find(|line| line.starts_with("VmRSS:"))?;
-        let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
-        Some(u32::try_from(kib / 1024).unwrap_or(u32::MAX))
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let output = std::process::Command::new("ps")
-            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
-            .output()
-            .ok()?;
-        let kib: u64 = String::from_utf8_lossy(&output.stdout)
-            .trim()
-            .parse()
-            .ok()?;
-        Some(u32::try_from(kib / 1024).unwrap_or(u32::MAX))
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        None
-    }
 }
 
 /// Pages worth a history row: HTTP and HTTPS only.

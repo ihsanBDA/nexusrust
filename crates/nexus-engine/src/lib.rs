@@ -24,7 +24,8 @@ pub use reader::{ReaderArticle, ReaderExtractor, ReaderTypography};
 pub use script::{InjectionTime, ScriptProvider, ScriptWorld, UserScript};
 pub use view::{
     EngineCapabilities, FindOptions, HistoryState, LoadEvent, MediaKind, MediaStream,
-    NewWindowAction, Screenshot, ViewBounds, ViewSpec, WebViewBackend, WebViewFactory, WebViewHost,
+    NewWindowAction, Screenshot, ViewBounds, ViewProxy, ViewSpec, WebViewBackend, WebViewFactory,
+    WebViewHost,
 };
 
 #[cfg(feature = "backend-wry")]

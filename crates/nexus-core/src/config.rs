@@ -227,6 +227,8 @@ pub struct AppearanceConfig {
     pub theme: ThemePreference,
     /// Accent colour as `#rrggbb`; the theme default when absent.
     pub accent: Option<String>,
+    /// Turn off hover and focus transitions.
+    pub reduce_motion: bool,
 }
 
 impl Default for AppearanceConfig {
@@ -237,6 +239,7 @@ impl Default for AppearanceConfig {
             default_zoom_percent: 100,
             theme: ThemePreference::Dark,
             accent: None,
+            reduce_motion: false,
         }
     }
 }
@@ -301,6 +304,16 @@ impl Config {
 
     /// Checks every range. Called by [`Self::from_toml`] and by the UI on save.
     pub fn validate(&self) -> Result<(), ConfigError> {
+        match &self.privacy.proxy {
+            ProxyMode::Http { url } | ProxyMode::Socks5 { url } => {
+                if !valid_host_port(url) {
+                    return Err(ConfigError::Invalid(format!(
+                        "privacy.proxy.url must be host:port, got {url:?}"
+                    )));
+                }
+            }
+            ProxyMode::Direct | ProxyMode::Tor => {}
+        }
         if let Some(accent) = &self.appearance.accent {
             let valid = accent.len() == 7
                 && accent.starts_with('#')
@@ -373,6 +386,18 @@ impl Config {
         }
         Ok(())
     }
+}
+
+/// `host:port` with a sane port number; no scheme, no path.
+fn valid_host_port(value: &str) -> bool {
+    let Some((host, port)) = value.rsplit_once(':') else {
+        return false;
+    };
+    !host.is_empty()
+        && !port.is_empty()
+        && port.chars().all(|c| c.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|port| port > 0)
+        && !value.contains('/')
 }
 
 /// Persistence of [`Config`], implemented by the CLI and the UI.

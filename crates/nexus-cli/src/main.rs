@@ -11,6 +11,8 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use nexus_core::{Config, ConfigError, TabManager};
 
+mod memory;
+
 #[cfg(feature = "gui")]
 mod browser;
 
@@ -198,6 +200,10 @@ fn doctor(config: Option<&Path>) -> Result<(), CliError> {
     config.validate()?;
     println!("config: ok");
     println!("telemetry: none (not implemented, by design)");
+    match memory::memory_pressure_mb() {
+        Some(mb) => println!("memory: {mb} MB resident"),
+        None => println!("memory: unavailable on this platform"),
+    }
 
     #[cfg(feature = "gui")]
     {

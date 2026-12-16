@@ -251,7 +251,9 @@ days) gives most of the visible improvement; U4, U5, U7, U8 follow.
   pill at the right, engine name muted. Find bar restyled with icon buttons.
 - **U7** Hover/pressed/selected come from the tokens; no per-widget colour
   literals left in the chrome besides container/private identity colours.
-  Animations and "reduce motion" were not added.
+  120 ms hover transitions on tabs and icon buttons are driven by
+  `ctx.animate_bool`, and `appearance.reduce_motion = true` sets the animation
+  time to zero.
 - **U8** Accent focus ring in the theme, Esc closes the topmost panel, toolbar
   hints replace tooltips, browser shortcuts already work from inside the page.
 

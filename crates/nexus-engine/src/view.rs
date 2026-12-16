@@ -75,6 +75,15 @@ pub enum NewWindowAction {
     Deny,
 }
 
+/// Proxy a view is created with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ViewProxy {
+    /// HTTP CONNECT proxy (`http://host:port`).
+    Http(Url),
+    /// SOCKS5 proxy (`socks5://host:port`).
+    Socks5(Url),
+}
+
 /// Audio or video kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaKind {
@@ -175,9 +184,9 @@ pub struct ViewSpec {
     pub zoom_percent: u16,
     /// Inject the force-dark stylesheet.
     pub force_dark: bool,
-    /// HTTP proxy every request must pass through, for example the filtering
-    /// proxy. `None` means direct.
-    pub proxy: Option<Url>,
+    /// Proxy every request must pass through: the filtering proxy, an HTTP
+    /// CONNECT proxy or a SOCKS5 proxy. `None` means direct.
+    pub proxy: Option<ViewProxy>,
     /// Scripts run in the page's world before any document script, used for
     /// fingerprint patches. Order is preserved.
     pub scripts: Vec<String>,
