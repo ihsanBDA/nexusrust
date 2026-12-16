@@ -290,6 +290,16 @@ impl Browser {
         } else {
             container
         };
+        // A tab opened from the command line or a restored session follows the
+        // same HTTPS-only rule as one typed into the omnibox.
+        let url = match url.map(|url| self.prepare_url(url)) {
+            None => None,
+            Some(Ok(url)) => Some(url),
+            Some(Err(message)) => {
+                self.status = message;
+                None
+            }
+        };
         match self.tabs.open(self.profile, container, url, now_ms()) {
             Ok(id) => {
                 if private {
@@ -1117,20 +1127,28 @@ impl Browser {
         }
     }
 
+    /// Applies HTTPS-only to any URL the browser is about to load, whether it
+    /// was typed, restored, or passed with `--url`.
+    fn prepare_url(&self, url: Url) -> Result<Url, String> {
+        if !self.config.privacy.https_only {
+            return Ok(url);
+        }
+        match HttpsOnly.decide_navigation(&url) {
+            HttpsDecision::Upgrade(upgraded) => Ok(upgraded),
+            HttpsDecision::Block(reason) => Err(format!("{url} refused: {reason:?} (HTTPS-only)")),
+            HttpsDecision::Allow => Ok(url),
+        }
+    }
+
     fn go(&mut self, tab: TabId, url: Url) {
         // HTTPS-only, before the view sees the URL: the proxy would otherwise
         // bounce the page through a redirect on every plain HTTP load.
-        let url = if self.config.privacy.https_only {
-            match HttpsOnly.decide_navigation(&url) {
-                HttpsDecision::Upgrade(upgraded) => upgraded,
-                HttpsDecision::Block(reason) => {
-                    self.status = format!("{url} refused: {reason:?} (HTTPS-only)");
-                    return;
-                }
-                HttpsDecision::Allow => url,
+        let url = match self.prepare_url(url) {
+            Ok(url) => url,
+            Err(message) => {
+                self.status = message;
+                return;
             }
-        } else {
-            url
         };
         if let Err(err) = self.ensure_view(tab) {
             self.status = err.to_string();
