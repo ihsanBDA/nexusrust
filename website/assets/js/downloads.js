@@ -1,5 +1,5 @@
 // Downloads page: render every artefact from /releases/latest.json.
-import { loadManifest, formatBytes, formatDate } from "./release.mjs";
+import { loadManifest, formatBytes, formatDate } from "./release.js";
 
 const ICONS = {
   windows:

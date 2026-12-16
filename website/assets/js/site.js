@@ -1,5 +1,5 @@
 // Site-wide behaviour: smart OS detection for the hero CTA, and one-click copy.
-import { loadManifest, platform, primaryFile } from "./release.mjs";
+import { loadManifest, platform, primaryFile } from "./release.js";
 
 const LABELS = {
   windows: { name: "Windows", cta: "Download for Windows" },

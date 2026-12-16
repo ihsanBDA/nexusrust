@@ -50,7 +50,7 @@
         <article class="release-entry" id="v0-1-0">
           <header>
             <h2>v0.1.0</h2>
-            <span class="tag tag-pre">Unreleased</span>
+            <span class="tag tag-pre">Released 2026-12-16</span>
             <span class="tag">Phases 0 to 4 built</span>
           </header>
           <p>
@@ -95,6 +95,10 @@
             <li>Reader mode (<code>:reader</code>), picture-in-picture (<code>:pip</code>), lite mode (<code>:lite</code>), force dark.</li>
             <li>Login autofill from an unlocked vault.</li>
             <li>WASM plugin sandbox on <code>wasmi</code> with an empty linker: any import fails to load.</li>
+            <li>Browser shortcuts captured inside the page, so Ctrl+T/W/L/F/R work while a page has focus.</li>
+            <li><code>:private</code> tabs, an in-tree arithmetic evaluator for the omnibox, and <code>:clear</code>.</li>
+            <li>Per-container proxy routing (HTTP, SOCKS5, Tor via the system <code>127.0.0.1:9050</code>), with the filter reported off when an external proxy is used.</li>
+            <li>Media sniffer for page video and audio, real favicons in tabs, and a token-driven chrome with dark, light and a custom accent.</li>
             <li><code>scripts/bench.sh</code>: cold start and RSS measured from outside the process.</li>
           </ul>
 
@@ -108,11 +112,8 @@
           <h3>Known gaps</h3>
           <ul>
             <li>Cold start (650 ms) and Linux idle RSS (519 MB tree) miss their gates on the software-rendered test VM; unverified on hardware.</li>
-            <li>Windows GUI needs an interactive desktop session; only the headless surface is verified.</li>
             <li>WebExtension translation is contract-only; unsupported keys must be reported, not dropped.</li>
             <li>No screenshot or PDF surface, and no HTTP/3.</li>
-            <li>Parallel connections per download; ranges are fetched sequentially.</li>
-            <li>macOS audit findings under repair (layout, force dark, lite persistence, LAN HTTP navigation, download transport).</li>
           </ul>
         </article>
 
@@ -185,6 +186,6 @@
     </div>
   </footer>
 
-  <script type="module" src="/assets/js/site.js"></script>
+  <script type="module" src="/assets/js/site.js?v=5"></script>
 </body>
 </html>
