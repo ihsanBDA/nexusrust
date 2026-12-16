@@ -20,11 +20,13 @@
 //! a file descriptor and a thread; the loopback target is the engine itself, so
 //! the count is bounded by what one page can open.
 
+use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use std::time::Instant;
 
 use nexus_core::ResourceKind;
 use url::Url;
@@ -40,6 +42,10 @@ const MAX_HEAD: usize = 64 * 1024;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often the accept loop checks whether it should stop.
 const ACCEPT_POLL: Duration = Duration::from_millis(20);
+/// A blocked host counts once per burst. Network.framework on macOS opens
+/// several candidate connections for one blocked resource; without this the
+/// counter read 4 blocked for a page with one ad image.
+const BLOCK_DEDUPE_WINDOW: Duration = Duration::from_millis(750);
 
 /// How the proxy treats requests besides filtering them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -80,11 +86,23 @@ impl FilteringProxy {
 
         let running = Arc::new(AtomicBool::new(true));
         let blocked = Arc::new(AtomicU64::new(0));
+        // Kept alive by the accept loop's clone.
+        let recent = Arc::new(Mutex::new(HashMap::new()));
         let loop_flag = Arc::clone(&running);
         let loop_blocked = Arc::clone(&blocked);
+        let loop_recent = Arc::clone(&recent);
         std::thread::Builder::new()
             .name("nexus-filter-proxy".to_owned())
-            .spawn(move || accept_loop(&listener, &loop_flag, filter, options, &loop_blocked))
+            .spawn(move || {
+                accept_loop(
+                    &listener,
+                    &loop_flag,
+                    filter,
+                    options,
+                    &loop_blocked,
+                    &loop_recent,
+                );
+            })
             .map_err(|err| NetError::Io(format!("cannot start the proxy thread: {err}")))?;
 
         Ok(Self {
@@ -134,6 +152,7 @@ fn accept_loop(
     filter: Arc<dyn FilterEngine>,
     options: ProxyOptions,
     blocked: &Arc<AtomicU64>,
+    recent: &Arc<Mutex<HashMap<String, Instant>>>,
 ) {
     while running.load(Ordering::Relaxed) {
         match listener.accept() {
@@ -144,12 +163,15 @@ fn accept_loop(
                     continue;
                 }
                 let blocked = Arc::clone(blocked);
+                let recent = Arc::clone(recent);
                 let filter = Arc::clone(&filter);
                 // A thread per connection: the proxy is loopback-only, and a
                 // failed spawn costs one request, not the browser.
                 let _ = std::thread::Builder::new()
                     .name("nexus-filter-conn".to_owned())
-                    .spawn(move || serve(stream, filter.as_ref(), options, &blocked));
+                    .spawn(move || {
+                        serve(stream, filter.as_ref(), options, &blocked, &recent);
+                    });
             }
             Err(err) if err.kind() == ErrorKind::WouldBlock => std::thread::sleep(ACCEPT_POLL),
             // The listener is still open; a single failed accept must not stop
@@ -164,6 +186,7 @@ fn serve(
     filter: &dyn FilterEngine,
     options: ProxyOptions,
     blocked: &AtomicU64,
+    recent: &Mutex<HashMap<String, Instant>>,
 ) {
     let Some(head) = read_head(&mut client) else {
         return;
@@ -174,7 +197,7 @@ fn serve(
     };
 
     match request.method.as_str() {
-        "CONNECT" => tunnel(client, &request, filter, blocked),
+        "CONNECT" => tunnel(client, &request, filter, blocked, recent),
         method
             if method.starts_with("GET")
                 || method.starts_with("POST")
@@ -184,7 +207,7 @@ fn serve(
                 || method.starts_with("PATCH")
                 || method.starts_with("OPTIONS") =>
         {
-            forward(client, &request, filter, options, blocked);
+            forward(client, &request, filter, options, blocked, recent);
         }
         _ => respond(&mut client, 400, "Bad Request", "unsupported proxy method"),
     }
@@ -236,7 +259,13 @@ fn split_host_port(raw: &str, default_port: u16) -> (String, u16) {
     }
 }
 
-fn tunnel(client: TcpStream, request: &Head, filter: &dyn FilterEngine, blocked: &AtomicU64) {
+fn tunnel(
+    client: TcpStream,
+    request: &Head,
+    filter: &dyn FilterEngine,
+    blocked: &AtomicU64,
+    recent: &Mutex<HashMap<String, Instant>>,
+) {
     // CONNECT carries an authority, not a URL: `host:port`, IPv6 in brackets.
     let (host, port) = split_host_port(&request.target, 443);
     let usable = !host.is_empty();
@@ -260,7 +289,7 @@ fn tunnel(client: TcpStream, request: &Head, filter: &dyn FilterEngine, blocked:
     meta.method = "CONNECT".to_owned();
     meta.kind = ResourceKind::Other;
     if let FilterVerdict::Block(_) = filter.check(&meta) {
-        blocked.fetch_add(1, Ordering::Relaxed);
+        record_block(blocked, recent, &host.to_ascii_lowercase());
         let mut client = client;
         respond(
             &mut client,
@@ -295,6 +324,7 @@ fn forward(
     filter: &dyn FilterEngine,
     options: ProxyOptions,
     blocked: &AtomicU64,
+    recent: &Mutex<HashMap<String, Instant>>,
 ) {
     let Ok(url) = Url::parse(&request.target) else {
         respond(
@@ -318,7 +348,7 @@ fn forward(
                 return;
             }
             HttpsDecision::Block(_) => {
-                blocked.fetch_add(1, Ordering::Relaxed);
+                record_block(blocked, recent, &host.to_ascii_lowercase());
                 respond(&mut client, 403, "Forbidden", "scheme refused (HTTPS-only)");
                 return;
             }
@@ -331,7 +361,7 @@ fn forward(
         meta.method = request.method.clone();
         meta.kind = kind_from_extension(url.path());
         if let FilterVerdict::Block(_) = filter.check(&meta) {
-            blocked.fetch_add(1, Ordering::Relaxed);
+            record_block(blocked, recent, &host.to_ascii_lowercase());
             respond(
                 &mut client,
                 403,
@@ -446,6 +476,22 @@ fn read_head(stream: &mut TcpStream) -> Option<String> {
             return None;
         }
     }
+}
+
+/// Counts a block, once per host per burst.
+fn record_block(blocked: &AtomicU64, recent: &Mutex<HashMap<String, Instant>>, key: &str) {
+    let now = Instant::now();
+    let mut map = recent
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let fresh = map
+        .get(key)
+        .is_none_or(|last| now.duration_since(*last) >= BLOCK_DEDUPE_WINDOW);
+    if fresh {
+        blocked.fetch_add(1, Ordering::Relaxed);
+        map.insert(key.to_owned(), now);
+    }
+    map.retain(|_, last| now.duration_since(*last) < Duration::from_secs(5));
 }
 
 /// Answers with a permanent redirect, which is how a proxy upgrades a plain
@@ -699,6 +745,18 @@ mod tests {
         let proxy = FilteringProxy::start(blocker(&[])).expect("proxy");
         let response = request(proxy.addr(), "not-a-request\r\n\r\n");
         assert!(response.starts_with("HTTP/1.1 400"), "got: {response}");
+    }
+
+    #[test]
+    fn a_burst_of_retries_counts_once() {
+        let blocked = AtomicU64::new(0);
+        let recent = Mutex::new(HashMap::new());
+        for _ in 0..4 {
+            record_block(&blocked, &recent, "ads.example");
+        }
+        assert_eq!(blocked.load(Ordering::Relaxed), 1);
+        record_block(&blocked, &recent, "tracker.example");
+        assert_eq!(blocked.load(Ordering::Relaxed), 2);
     }
 
     #[test]

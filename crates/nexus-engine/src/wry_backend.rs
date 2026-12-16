@@ -172,6 +172,13 @@ impl<W: HasWindowHandle> WebViewFactory for WryFactory<W> {
         if spec.force_dark {
             builder = builder.with_initialization_script(style_script(DARK_CSS_ID, FORCE_DARK_CSS));
         }
+        // WKWebView ignores WebContext's data directory: without an explicit
+        // data-store identifier every container shares one cookie jar on macOS.
+        #[cfg(target_os = "macos")]
+        if !spec.private {
+            use wry::WebViewBuilderExtDarwin as _;
+            builder = builder.with_data_store_identifier(partition_identifier(&spec.partition));
+        }
         if let Some(proxy) = &spec.proxy {
             let host = proxy.host_str().unwrap_or("127.0.0.1").to_owned();
             let port = proxy.port_or_known_default().unwrap_or(8080).to_string();
@@ -387,6 +394,31 @@ fn to_load_event(event: PageLoadEvent, url: &str) -> LoadEvent {
     }
 }
 
+/// Stable 16-byte data-store identifier for a partition key.
+///
+/// Two FNV-1a passes with different seeds give 128 bits; the version/variant
+/// bits are set so the value is a well-formed UUID. Deterministic across runs,
+/// which is what makes a container keep its logins.
+#[cfg(target_os = "macos")]
+fn partition_identifier(partition: &str) -> [u8; 16] {
+    fn fnv1a(bytes: &[u8], seed: u64) -> u64 {
+        let mut hash = seed;
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
+    }
+    let low = fnv1a(partition.as_bytes(), 0xcbf2_9ce4_8422_2325);
+    let high = fnv1a(partition.as_bytes(), 0x9e37_79b9_7f4a_7c15);
+    let mut out = [0_u8; 16];
+    out[..8].copy_from_slice(&low.to_be_bytes());
+    out[8..].copy_from_slice(&high.to_be_bytes());
+    out[6] = (out[6] & 0x0f) | 0x40; // version 4
+    out[8] = (out[8] & 0x3f) | 0x80; // RFC 4122 variant
+    out
+}
+
 fn to_rect(bounds: ViewBounds) -> Rect {
     // A zero-sized window is an X protocol error, and WebKitGTK builds one
     // before any layout runs. The first frame moves the view to its real rect.
@@ -450,6 +482,17 @@ mod tests {
         let script = find_script("a \"quoted\" query", FindOptions::default());
         assert!(script.contains(r#"\"quoted\""#));
         assert!(script.contains("count"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn partition_identifiers_are_stable_and_distinct() {
+        let a = partition_identifier("profile1:container1");
+        let b = partition_identifier("profile1:container2");
+        assert_eq!(a, partition_identifier("profile1:container1"));
+        assert_ne!(a, b);
+        assert_eq!(a[6] & 0xf0, 0x40);
+        assert_eq!(a[8] & 0xc0, 0x80);
     }
 
     #[test]

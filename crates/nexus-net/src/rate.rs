@@ -88,10 +88,12 @@ impl RateLimiter for TokenBucket {
             state.tokens -= needed;
             return Some(0);
         }
+        // Not enough yet: report the wait and keep the tokens already refilled.
+        // Wiping them here made a caller that sleeps and retries lose progress
+        // every round and spin forever on unlucky rounding.
         let deficit = needed - state.tokens;
-        state.tokens = 0.0;
         let wait_ms = (deficit / rate * 1000.0).ceil();
-        Some(u64::try_from(wait_ms as u128).unwrap_or(u64::MAX))
+        Some(u64::try_from(wait_ms as u128).unwrap_or(u64::MAX).max(1))
     }
 
     fn set_rate(&self, bytes_per_second: u64) {
@@ -124,6 +126,15 @@ mod tests {
         let bucket = TokenBucket::new(1_000, 0).expect("bucket");
         assert_eq!(bucket.reserve(500, 0), Some(0));
         assert_eq!(bucket.reserve(700, 0), Some(200));
+    }
+
+    #[test]
+    fn a_shortfall_keeps_the_refilled_tokens() {
+        let bucket = TokenBucket::new(1_000, 0).expect("bucket");
+        assert_eq!(bucket.reserve(500, 0), Some(0));
+        assert_eq!(bucket.reserve(700, 0), Some(200));
+        // 500 tokens were kept and 200 ms refilled 200 more: 700 are available.
+        assert_eq!(bucket.reserve(700, 200), Some(0));
     }
 
     #[test]

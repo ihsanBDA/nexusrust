@@ -88,10 +88,10 @@ fn serve(mut stream: TcpStream, body: &[u8]) -> std::io::Result<()> {
     }
 
     let range = headers.iter().find_map(|line| {
-        let lower = line.to_ascii_lowercase();
+        let lower = line.trim_end().to_ascii_lowercase();
         lower
             .strip_prefix("range: bytes=")
-            .map(|value| value.to_owned())
+            .map(|value| value.trim().to_owned())
     });
     if method == "HEAD" {
         let head = format!(

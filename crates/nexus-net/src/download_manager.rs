@@ -24,6 +24,11 @@ use crate::rate::{RateLimiter, TokenBucket};
 
 /// Largest file this manager accepts, to keep a typo from filling the disk.
 const MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+/// Largest range requested at once. Small enough that progress moves and a
+/// pause is honoured within a fraction of a second, even on a slow line.
+const CHUNK_BYTES: u64 = 128 * 1024;
+/// Bytes written between two limiter checks and progress updates.
+const SLICE_BYTES: usize = 16 * 1024;
 
 /// Shared state for one download, readable while the worker runs.
 struct Entry {
@@ -184,9 +189,10 @@ fn transfer(client: &dyn HttpClient, entry: &Entry) -> Result<(), NetError> {
             if entry.pause.load(Ordering::Relaxed) {
                 return Err(NetError::Transport(PAUSED.to_owned()));
             }
-            // Spread the file over the requested segments.
+            // Spread the file over the requested segments, in bounded chunks.
             let span = total.div_ceil(u64::from(segments)).max(1);
-            let end = (offset + span).min(total) - 1;
+            let budget = span.clamp(1, CHUNK_BYTES);
+            let end = (offset + budget).min(total) - 1;
             let asked = ranges.then_some((offset, end));
             let response = fetch(client, spec, asked)?;
             let chunk = match response.status {
@@ -213,21 +219,16 @@ fn transfer(client: &dyn HttpClient, entry: &Entry) -> Result<(), NetError> {
                     "the server sent an empty body".to_owned(),
                 ));
             }
-            if let Some(limiter) = &limiter {
-                wait_for(limiter, chunk.len() as u64);
-            }
-            file.seek(SeekFrom::Start(offset))
-                .map_err(|err| NetError::Io(format!("cannot seek: {err}")))?;
-            file.write_all(&chunk)
-                .map_err(|err| NetError::Io(format!("cannot write: {err}")))?;
-            offset += chunk.len() as u64;
-            bytes_this_run += chunk.len() as u64;
-            // A server may answer with more than asked; never claim more
-            // bytes than the file holds.
-            entry.downloaded.store(offset.min(total), Ordering::Relaxed);
-            entry
-                .speed
-                .store(bytes_per_second(bytes_this_run, started), Ordering::Relaxed);
+            write_body(
+                entry,
+                &mut file,
+                &chunk,
+                &mut offset,
+                limiter.as_ref(),
+                &mut bytes_this_run,
+                started,
+                total,
+            )?;
         }
     } else {
         // No `Content-Length`: one stream, appended as it arrives.
@@ -238,15 +239,16 @@ fn transfer(client: &dyn HttpClient, entry: &Entry) -> Result<(), NetError> {
                 status: response.status,
             });
         }
-        if let Some(limiter) = &limiter {
-            wait_for(limiter, response.body.len() as u64);
-        }
-        file.seek(SeekFrom::Start(offset))
-            .map_err(|err| NetError::Io(format!("cannot seek: {err}")))?;
-        file.write_all(&response.body)
-            .map_err(|err| NetError::Io(format!("cannot write: {err}")))?;
-        offset += response.body.len() as u64;
-        entry.downloaded.store(offset, Ordering::Relaxed);
+        write_body(
+            entry,
+            &mut file,
+            &response.body,
+            &mut offset,
+            limiter.as_ref(),
+            &mut bytes_this_run,
+            started,
+            0,
+        )?;
     }
 
     file.flush()
@@ -291,6 +293,51 @@ fn fetch(
 
 /// Marker carried through the error type for "stopped on purpose".
 const PAUSED: &str = "paused";
+
+/// Writes a received body in slices: limiter check, pause/cancel check and
+/// progress update every [`SLICE_BYTES`]. Returns `PAUSED`/`cancelled` as a
+/// transport error with the partial data already on disk.
+#[allow(clippy::too_many_arguments)]
+fn write_body(
+    entry: &Entry,
+    file: &mut std::fs::File,
+    chunk: &[u8],
+    offset: &mut u64,
+    limiter: Option<&TokenBucket>,
+    bytes_this_run: &mut u64,
+    started: std::time::Instant,
+    total: u64,
+) -> Result<(), NetError> {
+    for slice in chunk.chunks(SLICE_BYTES) {
+        if entry.cancel.load(Ordering::Relaxed) {
+            return Err(NetError::Transport("cancelled".to_owned()));
+        }
+        if entry.pause.load(Ordering::Relaxed) {
+            return Err(NetError::Transport(PAUSED.to_owned()));
+        }
+        if let Some(limiter) = limiter {
+            wait_for(limiter, slice.len() as u64);
+        }
+        file.seek(SeekFrom::Start(*offset))
+            .map_err(|err| NetError::Io(format!("cannot seek: {err}")))?;
+        file.write_all(slice)
+            .map_err(|err| NetError::Io(format!("cannot write: {err}")))?;
+        *offset += slice.len() as u64;
+        *bytes_this_run += slice.len() as u64;
+        // Never claim more bytes than the file holds.
+        let shown = if total > 0 {
+            (*offset).min(total)
+        } else {
+            *offset
+        };
+        entry.downloaded.store(shown, Ordering::Relaxed);
+        entry.speed.store(
+            bytes_per_second(*bytes_this_run, started),
+            Ordering::Relaxed,
+        );
+    }
+    Ok(())
+}
 
 fn part_path(destination: &std::path::Path) -> std::path::PathBuf {
     let mut name = destination
@@ -338,7 +385,7 @@ fn wait_for(limiter: &dyn RateLimiter, bytes: u64) {
     loop {
         match limiter.reserve(bytes, now_ms()) {
             None | Some(0) => return,
-            Some(wait_ms) => std::thread::sleep(std::time::Duration::from_millis(wait_ms.min(500))),
+            Some(wait_ms) => std::thread::sleep(std::time::Duration::from_millis(wait_ms.min(200))),
         }
     }
 }
@@ -488,7 +535,9 @@ mod tests {
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { return };
-                let _ = serve_range(stream, body);
+                std::thread::spawn(move || {
+                    let _ = serve_range(stream, body);
+                });
             }
         });
         addr
@@ -708,6 +757,54 @@ mod tests {
         );
         assert!(!dir.join("cancel.bin").exists());
         assert!(!dir.join("cancel.bin.part").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pause_mid_transfer_keeps_partial_data_and_resume_finishes() {
+        static BODY: &[u8] = &[9_u8; 640_000];
+        let addr = range_server(BODY);
+        let dir = scratch("pause");
+        let destination = dir.join("slow.bin");
+        let manager = manager();
+        let id = manager
+            .enqueue(DownloadSpec {
+                url: url::Url::parse(&format!("http://{addr}/slow.bin")).expect("url"),
+                destination: destination.clone(),
+                segments: 1,
+                expected_sha256: None,
+                referrer: None,
+                // 640 KB at 320 KB/s: the bucket starts with one second of
+                // burst (320 KB), the rest is paced in 16 KB slices.
+                limit_bps: Some(320 * 1024),
+            })
+            .expect("enqueue");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        manager.pause(id).expect("pause");
+        let state = wait_done(&manager, id);
+        assert_eq!(state, DownloadState::Paused, "{state:?}");
+        let partial = manager.progress(id).expect("progress");
+        assert!(
+            partial.downloaded > 0 && partial.downloaded < BODY.len() as u64,
+            "expected partial progress, got {partial:?}"
+        );
+
+        manager.resume(id).expect("resume");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let state = manager.progress(id).expect("progress").state;
+            if state == DownloadState::Completed {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "resume did not finish: {state:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let written = std::fs::read(&destination).expect("read");
+        assert_eq!(written.len(), BODY.len());
+        assert_eq!(written, BODY);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
