@@ -27,7 +27,7 @@ pub use download_manager::HttpDownloads;
 pub use error::NetError;
 pub use filter::{FilterEngine, FilterStats, FilterVerdict};
 pub use http::{HttpClient, HttpRequest, HttpResponse, NetFuture};
-pub use https::is_loopback_host;
+pub use https::is_local_host;
 pub use https::{HttpsDecision, HttpsOnly};
 pub use hyper_client::HyperClient;
 pub use lists::{STARTER_LIST, STARTER_LIST_NAME, load_dir, load_starter};

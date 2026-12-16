@@ -23,7 +23,12 @@ fn main() {
         .nth(1)
         .and_then(|raw| raw.parse().ok())
         .unwrap_or(18082);
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("bind");
+    // Loopback by default; `ATT_BIND=0.0.0.0` exposes it for cross-machine tests.
+    let host: std::net::IpAddr = std::env::var("ATT_BIND")
+        .ok()
+        .and_then(|raw| raw.parse().ok())
+        .unwrap_or(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let listener = TcpListener::bind((host, port)).expect("bind");
     let log_path = std::env::var("ATT_LOG").ok();
     let body = std::sync::Arc::new(body());
     println!("serving on http://127.0.0.1:{port}");

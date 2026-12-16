@@ -122,7 +122,14 @@ fn as_url(input: &str) -> Option<Url> {
             .is_some_and(|inner| inner.parse::<std::net::Ipv6Addr>().is_ok());
     let is_localhost = host.eq_ignore_ascii_case("localhost");
     if is_ip || is_localhost || has_alphabetic_tld(host) {
-        return Url::parse(&format!("https://{input}")).ok();
+        // Local devices and LAN servers rarely speak TLS: default them to HTTP
+        // so a typed address works on the first try. Public hosts get HTTPS.
+        let scheme = if nexus_core::is_local_host(host) {
+            "http"
+        } else {
+            "https"
+        };
+        return Url::parse(&format!("{scheme}://{input}")).ok();
     }
     None
 }
@@ -293,7 +300,7 @@ mod tests {
     fn localhost_with_port_is_a_url() {
         assert_eq!(
             parse_omnibox("localhost:3000"),
-            Ok(OmniboxInput::Url(url("https://localhost:3000")))
+            Ok(OmniboxInput::Url(url("http://localhost:3000")))
         );
     }
 
@@ -301,7 +308,7 @@ mod tests {
     fn ip_with_port_is_a_url() {
         assert_eq!(
             parse_omnibox("127.0.0.1:8080/admin"),
-            Ok(OmniboxInput::Url(url("https://127.0.0.1:8080/admin")))
+            Ok(OmniboxInput::Url(url("http://127.0.0.1:8080/admin")))
         );
     }
 

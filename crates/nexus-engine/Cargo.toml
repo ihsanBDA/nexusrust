@@ -22,7 +22,7 @@ url.workspace = true
 wry = { version = "0.58", optional = true, default-features = false, features = ["os-webview", "x11"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
-wry = { version = "0.58", optional = true, default-features = false, features = ["os-webview"] }
+wry = { version = "0.58", optional = true, default-features = false, features = ["os-webview", "mac-proxy"] }
 
 [lints]
 workspace = true

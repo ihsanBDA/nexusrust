@@ -241,14 +241,13 @@ mod tests {
 "#;
 
     fn manifest(wasm: &[u8], digest: [u8; 32]) -> PluginManifest {
-        let path = std::env::temp_dir().join(format!(
-            "nexus-plugin-{}-{}.wasm",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_nanos())
-                .unwrap_or_default()
-        ));
+        // Tests run in parallel in one process: a per-process counter is the
+        // only naming that cannot collide when two tests land in the same
+        // nanosecond.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("nexus-plugin-{}-{serial}.wasm", std::process::id()));
         std::fs::write(&path, wasm).expect("write plugin");
         PluginManifest::new(
             "echo",

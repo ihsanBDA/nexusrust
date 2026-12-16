@@ -629,31 +629,28 @@ impl Browser {
         }
     }
 
-    /// Toggles text-only mode for views created from now on.
+    /// Toggles text-only mode. The stylesheet is an init script, so existing
+    /// views are recreated: a script added after creation would not survive the
+    /// next reload. Tabs keep their URLs; only the view is rebuilt.
     fn toggle_lite(&mut self) {
         self.config.lite_mode.enabled = !self.config.lite_mode.enabled;
         self.config.lite_mode.text_only = self.config.lite_mode.enabled;
-        let css = nexus_ui::lite_mode_css();
-        let enabled = self.config.lite_mode.enabled;
-        let mut failed = None;
-        for (tab, view) in &mut self.views {
-            let _ = tab;
-            let result = if enabled {
-                view.inject_css(&css)
-            } else {
-                // Removing injected CSS is not something the platform exposes;
-                // a reload is the honest way back to the styled page.
-                view.reload(false)
-            };
-            if let Err(err) = result {
-                failed = Some(err);
+        let tabs: Vec<TabId> = self.views.keys().copied().collect();
+        for tab in tabs {
+            if let Some(mut view) = self.views.remove(&tab)
+                && let Err(err) = view.close()
+            {
+                self.status = err.to_string();
             }
         }
-        if let Some(err) = failed {
-            self.status = err.to_string();
-        } else {
-            self.status = format!("lite mode: {}", if enabled { "on" } else { "off" });
-        }
+        self.status = format!(
+            "lite mode: {}",
+            if self.config.lite_mode.enabled {
+                "on"
+            } else {
+                "off"
+            }
+        );
     }
 
     // ----------------------------------------------------------- downloads
@@ -1050,24 +1047,24 @@ impl Browser {
             zoom_percent: self.config.appearance.default_zoom_percent,
             force_dark: self.config.appearance.force_dark,
             proxy: self.proxy_url.clone(),
-            scripts: if self.config.privacy.fingerprint_protection {
-                let policy = DefaultFingerprintPolicy;
-                let profile = policy.profile_for(self.profile, entry.container);
-                vec![policy.script(&profile)]
-            } else {
-                Vec::new()
+            scripts: {
+                let mut scripts = Vec::new();
+                if self.config.privacy.fingerprint_protection {
+                    let policy = DefaultFingerprintPolicy;
+                    let profile = policy.profile_for(self.profile, entry.container);
+                    scripts.push(policy.script(&profile));
+                }
+                if self.config.lite_mode.enabled && self.config.lite_mode.text_only {
+                    // An init script, not a one-off injection: it has to survive
+                    // reloads and navigations.
+                    scripts.push(nexus_ui::lite_mode_script(&nexus_ui::lite_mode_css()));
+                }
+                scripts
             },
             host: Arc::clone(&self.host) as Arc<dyn nexus_engine::WebViewHost>,
         };
         let view = self.factory.create(spec)?;
         self.views.insert(tab, view);
-        if self.config.lite_mode.enabled
-            && self.config.lite_mode.text_only
-            && let Some(view) = self.views.get_mut(&tab)
-            && let Err(err) = view.inject_css(&nexus_ui::lite_mode_css())
-        {
-            self.status = err.to_string();
-        }
         if entry.state == TabState::Suspended
             && let Err(err) = self.tabs.mark_resumed(tab, now_ms())
         {
@@ -1089,6 +1086,7 @@ impl Browser {
             }
             Ok(OmniboxInput::Calculator(expression)) => {
                 self.status = format!("{expression} — the calculator panel is not wired yet");
+                self.omnibox.clear();
             }
             Ok(OmniboxInput::Command(OmniboxCommand::History)) => self.open_history(),
             Ok(OmniboxInput::Command(OmniboxCommand::Bookmarks)) => self.open_bookmarks(),
@@ -1109,8 +1107,13 @@ impl Browser {
             Ok(OmniboxInput::Command(OmniboxCommand::Lite)) => self.toggle_lite(),
             Ok(OmniboxInput::Command(command)) => {
                 self.status = format!(":{command:?} arrives in a later phase");
+                self.omnibox.clear();
             }
             Err(err) => self.status = err.to_string(),
+        }
+        // A command is not an address: put the active page's URL back.
+        if input.starts_with(':') {
+            self.sync_omnibox();
         }
     }
 
@@ -1191,14 +1194,24 @@ impl Browser {
         match event {
             LoadEvent::Started(url) => {
                 self.loading.insert(tab);
-                if let Err(err) = self.tabs.set_url(tab, url) {
+                if let Err(err) = self.tabs.set_url(tab, url.clone()) {
                     self.status = err.to_string();
+                }
+                // A reload or a redirect must show the address that is loading.
+                if self.tabs.active() == Some(tab) {
+                    self.omnibox = url.to_string();
+                    self.suggestions.clear();
                 }
                 self.status = "loading…".to_owned();
             }
             LoadEvent::Committed(url) => {
-                if let Err(err) = self.tabs.set_url(tab, url) {
+                if let Err(err) = self.tabs.set_url(tab, url.clone()) {
                     self.status = err.to_string();
+                }
+                // Keep the address bar honest after a navigation or a redirect.
+                if self.tabs.active() == Some(tab) {
+                    self.omnibox = url.to_string();
+                    self.suggestions.clear();
                 }
             }
             LoadEvent::Finished(_) => {
@@ -1472,10 +1485,16 @@ impl Browser {
             egui::ScrollArea::horizontal()
         };
         scroll.id_salt("nexus-tabs").show(ui, |ui| {
-            // A strip is one row; only the vertical layout stacks.
-            ui.horizontal(|ui| {
-                for ((tab, is_loading), color) in tabs.iter().zip(loading).zip(colors) {
-                    Self::tab_row(ui, tab, active, is_loading, color, actions);
+            // A horizontal strip is one row; the vertical one stacks its tabs.
+            let entries: Vec<(&Tab, bool, Option<egui::Color32>)> = tabs
+                .iter()
+                .zip(loading.iter().copied())
+                .zip(colors.iter().copied())
+                .map(|((tab, is_loading), color)| (tab, is_loading, color))
+                .collect();
+            let mut rows = |ui: &mut egui::Ui| {
+                for (tab, is_loading, color) in &entries {
+                    Self::tab_row(ui, tab, active, *is_loading, *color, actions);
                 }
                 if ui
                     .small_button("+")
@@ -1484,7 +1503,12 @@ impl Browser {
                 {
                     actions.push(ShellAction::NewTab);
                 }
-            });
+            };
+            if vertical {
+                ui.vertical(&mut rows);
+            } else {
+                ui.horizontal(&mut rows);
+            }
         });
     }
 

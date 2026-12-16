@@ -31,7 +31,7 @@ use url::Url;
 
 use crate::error::NetError;
 use crate::filter::{FilterEngine, FilterVerdict};
-use crate::https::{HttpsDecision, HttpsOnly, is_loopback_host};
+use crate::https::{HttpsDecision, HttpsOnly, is_local_host};
 use crate::request::RequestMeta;
 
 /// Largest request head the proxy accepts. A page cannot make us buffer more.
@@ -311,7 +311,7 @@ fn forward(
     };
     // HTTPS-only runs before filtering: an upgrade is a different request, and
     // blocking it would be wrong when the HTTPS form is allowed.
-    if options.https_only && !is_loopback_host(&host) {
+    if options.https_only && !is_local_host(&host) {
         match HttpsOnly.decide(&url) {
             HttpsDecision::Upgrade(upgraded) => {
                 respond_redirect(&mut client, upgraded.as_str());

@@ -37,27 +37,21 @@ impl HttpsOnly {
 impl HttpsOnly {
     /// Decision for a user navigation or a page load.
     ///
-    /// Loopback hosts stay on plain HTTP: a local development server usually
-    /// has no TLS, and upgrading it would break the page instead of protecting
-    /// it. Everything else follows [`HttpsOnly::decide`].
+    /// Local and private-network hosts stay on plain HTTP: a LAN device or a
+    /// development server usually has no TLS, and upgrading it would break the
+    /// page instead of protecting it. Everything else follows
+    /// [`HttpsOnly::decide`].
     #[must_use]
     pub fn decide_navigation(&self, url: &Url) -> HttpsDecision {
-        let loopback = url.host_str().is_some_and(is_loopback_host);
-        if loopback && url.scheme() == "http" {
+        let local = url.host_str().is_some_and(is_local_host);
+        if local && url.scheme() == "http" {
             return HttpsDecision::Allow;
         }
         self.decide(url)
     }
 }
 
-/// Whether a host is the local machine.
-#[must_use]
-pub fn is_loopback_host(host: &str) -> bool {
-    matches!(
-        host,
-        "localhost" | "127.0.0.1" | "[::1]" | "::1" | "0.0.0.0"
-    ) || host.ends_with(".localhost")
-}
+pub use nexus_core::is_local_host;
 
 fn upgrade(url: &Url) -> Option<Url> {
     let mut upgraded = url.clone();
@@ -129,14 +123,27 @@ mod tests {
                 "{raw}"
             );
         }
-        // A lookalike is not loopback.
+        // Private-network and Tailscale addresses stay on HTTP too.
+        for raw in [
+            "http://192.168.18.100:18080/page",
+            "http://10.1.2.3/",
+            "http://100.67.24.122:18080/",
+            "http://printer.local/",
+        ] {
+            assert_eq!(
+                HttpsOnly.decide_navigation(&url(raw)),
+                HttpsDecision::Allow,
+                "{raw}"
+            );
+        }
+        // A lookalike is not local.
         assert_eq!(
             HttpsOnly.decide_navigation(&url("http://notlocalhost.test/")),
             HttpsDecision::Upgrade(url("https://notlocalhost.test/"))
         );
         assert_eq!(
-            HttpsOnly.decide_navigation(&url("http://127.0.0.2/")),
-            HttpsDecision::Upgrade(url("https://127.0.0.2/"))
+            HttpsOnly.decide_navigation(&url("http://8.8.8.8/")),
+            HttpsDecision::Upgrade(url("https://8.8.8.8/"))
         );
     }
 

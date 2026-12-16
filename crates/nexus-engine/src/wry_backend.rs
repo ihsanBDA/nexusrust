@@ -29,8 +29,13 @@ use crate::view::{
 };
 
 /// Stylesheet applied when force-dark is on. Media keeps its own colours.
+// The root is given a white background *before* the filter: white inverts to
+// near-black, while a dark background would invert to light grey and leave the
+// inverted (white) text unreadable. Media is inverted back so photos stay
+// photos.
 const FORCE_DARK_CSS: &str = "\
-html{filter:invert(1) hue-rotate(180deg);background:#111!important}\
+html{filter:invert(1) hue-rotate(180deg);background:#fff!important}\
+body{background:transparent!important}\
 img,video,picture,canvas,svg,iframe{filter:invert(1) hue-rotate(180deg)}\
 *{scrollbar-color:#555 #111}";
 

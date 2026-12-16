@@ -143,6 +143,23 @@ pub fn lite_mode_css() -> String {
         .to_owned()
 }
 
+/// Init script that injects the lite-mode stylesheet into every document.
+///
+/// It runs before the page parses, so media is hidden before first paint and
+/// stays hidden across reloads and navigations.
+#[must_use]
+pub fn lite_mode_script(css: &str) -> String {
+    format!(
+        r#"(() => {{
+  const style = document.createElement('style');
+  style.id = 'nexus-lite-mode';
+  style.textContent = {};
+  (document.head || document.documentElement).appendChild(style);
+}})();"#,
+        js_string(css)
+    )
+}
+
 /// Minimum playing rate accepted by [`clamp_rate`].
 pub const MIN_RATE: f32 = 0.25;
 /// Maximum playing rate accepted by [`clamp_rate`].
@@ -231,6 +248,9 @@ mod tests {
         let css = lite_mode_css();
         assert!(css.contains("video"));
         assert!(css.contains("display: none"));
+        let script = lite_mode_script(&css);
+        assert!(script.contains("nexus-lite-mode"));
+        assert!(script.contains("document.head"));
     }
 
     #[test]

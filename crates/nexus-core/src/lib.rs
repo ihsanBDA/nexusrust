@@ -25,6 +25,6 @@ pub use ids::{
     BookmarkId, ContainerId, CredentialId, DownloadId, GroupId, IdAllocator, PluginId, ProfileId,
     TabId, VisitId,
 };
-pub use policy::{BlockReason, ResourceKind};
+pub use policy::{BlockReason, ResourceKind, is_local_host};
 pub use profile::{Profile, ProfileStore};
 pub use tab::{Tab, TabIsland, TabManager, TabState};
