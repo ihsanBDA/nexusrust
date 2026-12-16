@@ -3,20 +3,56 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>404 — NexusRust</title>
+  <title>Page not found: NexusRust</title>
   <meta name="robots" content="noindex">
+  <meta name="description" content="The NexusRust page you asked for does not exist. Links to the homepage, downloads and documentation.">
+  <meta name="theme-color" content="#111110" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f7f6f3" media="(prefers-color-scheme: light)">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/assets/css/style.css">
+  <link rel="stylesheet" href="assets/css/hallmark.css?v=3">
 </head>
 <body>
-  <main id="main" class="wrap hero-404">
-    <span class="eyebrow"><span class="dot" aria-hidden="true"></span>404</span>
-    <h1>That page is not here.</h1>
-    <p class="lede">The link may be old, or the release folder it pointed at was moved.</p>
-    <div class="hero-actions">
-      <a class="btn btn-primary" href="/">Back to the homepage</a>
-      <a class="btn btn-ghost" href="/downloads.html">Downloads</a>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="banner">
+    <div class="container banner-in">
+      <a class="wordmark" href="/">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <rect class="mark-box" x="1.5" y="1.5" width="29" height="29" rx="8"/>
+          <path class="mark-glyph" d="M9 22V10l7 8.5V10M20 10v12h4" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        NexusRust
+      </a>
+      <nav aria-label="Main">
+        <a href="/docs.html">Docs</a>
+        <a href="/changelog.html">Changelog</a>
+      </nav>
+      <a class="btn btn-accent" href="/downloads.html">Download</a>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="container">
+      <div class="hero-404">
+        <h1>That page is not here</h1>
+        <p class="lead">The link may be old, or the release folder it pointed at was moved.</p>
+        <div class="actions">
+          <a class="btn btn-accent" href="/">Back to the homepage</a>
+          <a class="btn btn-outline" href="/downloads.html">Downloads</a>
+        </div>
+      </div>
     </div>
   </main>
+
+  <footer class="colophon">
+    <div class="container colophon-in">
+      <p>NexusRust, MPL-2.0. No cookies, no analytics, static HTML.</p>
+      <nav aria-label="Footer">
+        <a href="https://github.com/ihsanBDA/nexusrust">Source</a>
+        <a href="/docs.html">Docs</a>
+        <a href="/changelog.html">Changelog</a>
+      </nav>
+    </div>
+  </footer>
 </body>
 </html>

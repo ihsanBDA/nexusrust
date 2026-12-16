@@ -3,3 +3,7 @@ target/
 *.redb
 *.redb.lock
 .DS_Store
+
+# local design backups and lint artefacts
+site-backups/
+website/.hallmark/

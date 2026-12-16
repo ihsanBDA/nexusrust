@@ -35,12 +35,12 @@ function fileRow(file) {
   const head = el("div", { class: "file-head" }, [name, meta]);
 
   const download = el("a", {
-    class: "btn btn-primary btn-sm",
+    class: file.primary ? "btn btn-accent btn-sm" : "btn btn-outline btn-sm",
     href: file.url || "#",
     download: "",
   }, ["Download"]);
   if (file.primary) {
-    download.textContent = "Download · recommended";
+    download.setAttribute("aria-label", "Download the recommended build");
   }
 
   const parts = [head, download];

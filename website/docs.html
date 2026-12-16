@@ -3,11 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>NexusRust docs — omnibox, containers, limits, downloads</title>
+  <title>NexusRust docs: omnibox, containers, limits, downloads</title>
   <meta name="description" content="NexusRust user guide: omnibox commands, multi-account containers, resource limiter, filter lists, downloads and download verification.">
-  <meta name="theme-color" content="#07090c">
+  <meta name="theme-color" content="#111110" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f7f6f3" media="(prefers-color-scheme: light)">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/assets/css/style.css">
+  <link rel="stylesheet" href="assets/css/hallmark.css?v=3">
   <meta property="og:title" content="NexusRust documentation">
   <meta property="og:description" content="Omnibox commands, containers, resource limits, filter lists and release verification.">
   <meta property="og:type" content="article">
@@ -16,24 +17,21 @@
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
 
-  <header class="site-header">
-    <div class="wrap">
-      <a class="brand" href="/">
+  <header class="banner">
+    <div class="container banner-in">
+      <a class="wordmark" href="/">
         <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
-          <rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="#0d1218" stroke="#2a3a4d"/>
-          <path d="M9 22V10l7 8.5V10M20 10v12h4" fill="none" stroke="#ff7a45" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <rect class="mark-box" x="1.5" y="1.5" width="29" height="29" rx="8"/>
+          <path class="mark-glyph" d="M9 22V10l7 8.5V10M20 10v12h4" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
         NexusRust
-        <small>v0.1.0 pre-release</small>
       </a>
-      <nav class="site-nav" aria-label="Main">
-        <a href="/#features" class="nav-optional">Features</a>
-        <a href="/#performance" class="nav-optional">Performance</a>
-        <a href="/downloads.html">Downloads</a>
+      <nav aria-label="Main">
+        <a href="/#platforms" class="nav-optional">Platforms</a>
         <a href="/docs.html" aria-current="page">Docs</a>
-        <a href="/changelog.html" class="nav-optional">Changelog</a>
-        <span class="nav-cta"><a href="https://github.com/ihsanBDA/nexusrust" rel="noopener">GitHub</a></span>
+        <a href="/changelog.html">Changelog</a>
       </nav>
+      <a class="btn btn-accent" href="/downloads.html">Download</a>
     </div>
   </header>
 
@@ -47,7 +45,9 @@
           <a href="#containers">Containers</a>
           <a href="#limits">Resource limiter</a>
           <a href="#blocking">Filtering &amp; HTTPS-only</a>
-          <a href="#downloads">Downloads</a>
+          <a href="#downloads">Downloads &amp; media</a>
+          <a href="#extensions">Extensions</a>
+          <a href="#platforms">Platform status</a>
           <a href="#verify">Verify a release</a>
           <a href="#files">Files &amp; profile</a>
           <a href="#limits-known">Known limits</a>
@@ -128,6 +128,10 @@
                   <tr><td><code>:history</code></td><td>Search visit history.</td></tr>
                   <tr><td><code>:bookmarks</code></td><td>Open the bookmark tree.</td></tr>
                   <tr><td><code>:extensions</code></td><td>Open the plugin surface.</td></tr>
+                  <tr><td><code>:vault</code></td><td>Open the password vault and manage saved logins.</td></tr>
+                  <tr><td><code>:reader</code></td><td>Toggle reader mode on the active page.</td></tr>
+                  <tr><td><code>:pip</code></td><td>Move the page video into a floating window.</td></tr>
+                  <tr><td><code>:lite</code></td><td>Toggle text-only mode: no images, media or fonts.</td></tr>
                   <tr><td><code>:clear</code></td><td>Clear browsing data.</td></tr>
                   <tr><td><code>12*3+4</code></td><td>Calculator result, shown before navigation.</td></tr>
                   <tr><td><code>example.org</code></td><td>Navigates to <code>https://example.org</code>.</td></tr>
@@ -145,7 +149,7 @@
             <p>
               A container is a named identity with its own storage partition, cookie jar and tab
               colour. Open the switcher in the toolbar, choose a container, and the new tab belongs
-              to it — two accounts on the same site stay separate because the partitions never
+              to it: two accounts on the same site stay separate because the partitions never
               match.
             </p>
             <pre><code>toolbar → container switcher → "Work"
@@ -154,8 +158,9 @@
             <ul>
               <li>Containers are stored as JSON next to the profile; the store is validated on load.</li>
               <li>Tabs carry the container colour in the strip.</li>
-              <li>A private partition can never collide with a persistent one — enforced by a unit test on the partition key.</li>
+              <li>A private partition can never collide with a persistent one, enforced by a unit test on the partition key.</li>
               <li>Third-party cookies are partitioned by top-level site by default (<code>total_cookie_protection</code>).</li>
+              <li>Fingerprint noise is seeded per container: canvas and audio readback, WebGL debug strings, core count and timezone stay one identity for that container and never match another.</li>
             </ul>
           </section>
 
@@ -171,12 +176,14 @@ ram_mb = 2048        # soft RAM ceiling, 64..=262144
 cpu_threads = 4      # worker threads, 1..=256
 download_kbps = 0    # 0 = unlimited
 upload_kbps = 0      # 0 = unlimited</code></pre>
-            <div class="notice">
-              <strong>Status:</strong> the bandwidth token bucket, config validation and the
-              <code>:limits</code> surface are built. <strong>Runtime enforcement of the RAM and CPU
-              ceilings is not wired yet</strong> in v0.1.0, so a value in <code>[limits]</code> does
-              not yet throttle a page. The site and this page say so on purpose.
-            </div>
+            <p>
+              What each value actually does in v0.1.0:
+            </p>
+            <ul>
+              <li><code>ram_mb</code>: the sleeper fires before the idle timer once the process RSS passes the ceiling, which releases background views. It is pressure relief, not a hard per-process cap. RSS is read on Linux and macOS; Windows has no cheap std-only read, so the idle timer still applies.</li>
+              <li><code>cpu_threads</code> caps the worker threads the browser starts. The engine processes are not throttled, because no cross-platform API offers it.</li>
+              <li><code>download_kbps</code> and <code>upload_kbps</code> are enforced by a token bucket inside the transfer loop, per chunk. Zero means unlimited.</li>
+            </ul>
           </section>
 
           <section class="doc-section" id="blocking">
@@ -191,7 +198,7 @@ upload_kbps = 0      # 0 = unlimited</code></pre>
             <h3>Add real filter lists</h3>
             <p>
               The starter list is deliberately small. Drop any EasyList-format <code>*.txt</code>
-              into the profile's <code>filters/</code> directory; every file is loaded next to the
+              into the profile’s <code>filters/</code> directory; every file is loaded next to the
               starter list on the next start. Paths or URLs can also be listed in
               <code>[privacy] filter_lists</code>.
             </p>
@@ -215,17 +222,75 @@ NEXUS_DATA_DIR=/path/to/profile nexus</code></pre>
           </section>
 
           <section class="doc-section" id="downloads">
-            <h2>Downloads</h2>
+            <h2>Downloads &amp; media</h2>
             <p>
-              Browser downloads are configured under <code>[downloads]</code>: destination
-              directory, parallel range connections and SHA-256 verification. The segmented
-              transfer loop is Phase 3 work; until it lands, a download goes through as a single
-              stream and the UI reports that.
+              Downloads are configured under <code>[downloads]</code>. The transfer loop writes
+              chunked HTTP range requests into <code>&lt;file&gt;.part</code>, resumes from the
+              recorded offset, verifies SHA-256 before renaming, and honours the bandwidth ceiling
+              per chunk. If a server ignores the range and answers 200, the partial file is
+              truncated and restarted instead of being appended at the wrong offset.
             </p>
             <pre><code>[downloads]
 directory = "/home/you/Downloads"   # omitted = platform Downloads folder
-segments = 4                        # range connections per download
+segments = 4                        # chunk granularity, 1..16
 verify_sha256 = true</code></pre>
+            <p>
+              Ranges are fetched sequentially by one worker. Parallel connections per file are not
+              implemented yet, so <code>segments</code> sets chunk size rather than concurrency.
+            </p>
+            <h3>Reader, picture-in-picture, lite mode</h3>
+            <p>
+              <code>:reader</code> extracts the article, drops navigation and sidebars and reflows
+              the text in a serif column. <code>:pip</code> moves the playing video into a native
+              floating window and lets the platform place it. <code>:lite</code> keeps documents,
+              CSS and first-party scripts while images, media, fonts and third-party scripts stay
+              out. The Dark button applies a force-dark stylesheet to the page.
+            </p>
+            <pre><code>:reader     # article view for the active tab
+:pip        # floating video window, platform-placed
+:lite       # text-only mode</code></pre>
+          </section>
+
+          <section class="doc-section" id="extensions">
+            <h2>Extensions</h2>
+            <p>
+              <code>:extensions</code> opens the plugin surface. Plugins are WebAssembly modules run
+              on <code>wasmi</code>. The linker is empty on purpose: a module that imports anything
+              fails to instantiate, so a plugin cannot read the filesystem or open a socket even by
+              accident. Each manifest carries an id, a <code>major.minor.patch</code> version and a
+              SHA-256 digest that is checked before load; an all-zero digest is refused.
+            </p>
+            <p>
+              The WebExtension adapter is still contract-only: translating a
+              <code>manifest.json</code> into host calls is not implemented, and an unsupported key
+              must be reported rather than silently dropped.
+            </p>
+          </section>
+
+          <section class="doc-section" id="platforms">
+            <h2>Platform status</h2>
+            <div class="table-wrap">
+              <table class="table">
+                <thead><tr><th>Platform</th><th>Verified</th><th>Notes</th></tr></thead>
+                <tbody>
+                  <tr>
+                    <td>Linux</td>
+                    <td>Window, tabs, split, filtering, containers, downloads, reader, sleeping tabs</td>
+                    <td>WebKitGTK under Xvfb with software Vulkan; filtering runs in the loopback proxy.</td>
+                  </tr>
+                  <tr>
+                    <td>macOS arm64</td>
+                    <td>21 of 31 audit cases pass</td>
+                    <td>Remaining findings are tracked in <code>docs/test-evidence-macOS/REPORT.md</code> and are being fixed.</td>
+                  </tr>
+                  <tr>
+                    <td>Windows 11</td>
+                    <td>Build, tests, doctor and headless start</td>
+                    <td>The window needs an interactive desktop session; GUI is unverified, not claimed.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </section>
 
           <section class="doc-section" id="verify">
@@ -263,7 +328,7 @@ Get-FileHash .\NexusRust-0.1.0-x86_64.msi -Algorithm SHA256</code></pre>
                   <tr><td><code>history.redb</code></td><td>Visit log, searchable from <code>:history</code>.</td></tr>
                   <tr><td><code>bookmarks.redb</code></td><td>Bookmark tree with folders, tags and order.</td></tr>
                   <tr><td><code>containers.json</code></td><td>Container names, colours and identities.</td></tr>
-                  <tr><td><code>vault.redb</code></td><td>Argon2id + XChaCha20-Poly1305 credential vault; every operation is refused while locked.</td></tr>
+                  <tr><td><code>vault.json</code></td><td>Argon2id + XChaCha20-Poly1305 credential vault, opened with <code>:vault</code>; every operation is refused while locked.</td></tr>
                   <tr><td><code>filters/*.txt</code></td><td>Your filter lists, loaded next to the starter list.</td></tr>
                 </tbody>
               </table>
@@ -279,11 +344,13 @@ nexus --no-window     # headless startup check, useful in CI</code></pre>
             <h2>Known limits in v0.1.0</h2>
             <p>Stated here because a browser that hides its limits is not auditable.</p>
             <ul>
-              <li><strong>Keyboard shortcuts need page focus released.</strong> While the webview has focus, <code>Ctrl+T</code>-style browser shortcuts do not fire; the toolbar buttons are the reliable path until the accelerator layer lands.</li>
-              <li><strong>Every shown tab keeps a web process.</strong> Idle RAM grows with the tab count; sleeping tabs are Phase 3, so the 150 MB idle gate is not met yet.</li>
-              <li><strong>Suspend means reload.</strong> Restoring a suspended tab re-parses the page — the same trade Chromium and Edge make for discarded tabs.</li>
-              <li><strong>Linux site isolation is not Chromium's.</strong> Container isolation is enforced by the browser partition, not by WebKitGTK's process model.</li>
+              <li><strong>Shortcuts are read by the chrome.</strong> While the page itself holds keyboard focus, <code>Ctrl+T</code>/<code>Ctrl+W</code> may not fire; the toolbar buttons stay the reliable path.</li>
+              <li><strong>Two gates are missed on the test VM.</strong> Cold start is 650 ms against a 500 ms gate, and the Linux process tree is 519 MB against 150 MB, measured with a software rasteriser and no GPU. The gates are unverified on hardware, not declared passed.</li>
+              <li><strong>Suspend means reload.</strong> Restoring a suspended tab re-parses the page, the same trade Chromium and Edge make for discarded tabs.</li>
+              <li><strong>Linux site isolation is not Chromium’s.</strong> Container isolation is enforced by the browser partition, not by WebKitGTK’s process model.</li>
               <li><strong>No engine-level interception on Linux.</strong> HTTPS rules match host only, as described above.</li>
+              <li><strong>No screenshot or PDF surface.</strong> <code>wry</code> exposes no capture call, and the platform bindings would need <code>unsafe</code>, which the workspace forbids.</li>
+              <li><strong>No HTTP/3.</strong> The client is <code>hyper</code> + <code>rustls</code> with HTTP/2 via ALPN.</li>
             </ul>
           </section>
 
@@ -296,7 +363,11 @@ git clone https://github.com/ihsanBDA/nexusrust
 cd nexusrust
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-cargo run -p nexus-cli</code></pre>
+cargo run -p nexus-cli
+
+# numbers from the release gates (Linux, needs Xvfb)
+cargo build --release -p nexus-cli
+./scripts/bench.sh</code></pre>
             <p>
               A diagnostics-only binary without any GUI toolkit:
               <code>cargo build -p nexus-cli --no-default-features</code>.
@@ -307,50 +378,15 @@ cargo run -p nexus-cli</code></pre>
     </div>
   </main>
 
-  <footer class="site-footer">
-    <div class="wrap">
-      <div class="footer-grid">
-        <div class="footer-about">
-          <a class="brand brand-footer" href="/">
-            <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
-              <rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="#0d1218" stroke="#2a3a4d"/>
-              <path d="M9 22V10l7 8.5V10M20 10v12h4" fill="none" stroke="#ff7a45" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-            NexusRust
-          </a>
-          <p>A lean, private desktop browser built in Rust. Pre-release: v0.1.0.</p>
-        </div>
-        <div>
-          <h3>Product</h3>
-          <ul>
-            <li><a href="/#features">Features</a></li>
-            <li><a href="/#performance">Performance</a></li>
-            <li><a href="/downloads.html">Downloads</a></li>
-            <li><a href="/changelog.html">Changelog</a></li>
-          </ul>
-        </div>
-        <div>
-          <h3>Resources</h3>
-          <ul>
-            <li><a href="/docs.html">Documentation</a></li>
-            <li><a href="/docs.html#verify">Verify a download</a></li>
-            <li><a href="https://github.com/ihsanBDA/nexusrust/blob/main/ARCHITECTURE.md" rel="noopener">Architecture</a></li>
-            <li><a href="https://github.com/ihsanBDA/nexusrust" rel="noopener">Source code</a></li>
-          </ul>
-        </div>
-        <div>
-          <h3>Project</h3>
-          <ul>
-            <li><a href="https://github.com/ihsanBDA/nexusrust/issues" rel="noopener">Issues</a></li>
-            <li><a href="https://github.com/ihsanBDA/nexusrust/releases" rel="noopener">GitHub releases</a></li>
-            <li><a href="https://github.com/ihsanBDA/nexusrust/blob/main/LICENSE" rel="noopener">MPL-2.0 licence</a></li>
-          </ul>
-        </div>
-      </div>
-      <div class="footer-bottom">
-        <span>© <span data-year>2026</span> NexusRust contributors · MPL-2.0</span>
-        <span>No cookies on this site. No analytics. Static HTML.</span>
-      </div>
+  <footer class="colophon">
+    <div class="container colophon-in">
+      <p>NexusRust, MPL-2.0. No cookies, no analytics, static HTML.</p>
+      <nav aria-label="Footer">
+        <a href="https://github.com/ihsanBDA/nexusrust">Source</a>
+        <a href="https://github.com/ihsanBDA/nexusrust/blob/main/ARCHITECTURE.md">Architecture</a>
+        <a href="/docs.html">Docs</a>
+        <a href="/changelog.html">Changelog</a>
+      </nav>
     </div>
   </footer>
 
