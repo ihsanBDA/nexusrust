@@ -1,0 +1,7 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Video</title></head>
+<body style="font:15px system-ui;padding:1.5rem;background:#111;color:#eee">
+<h1>PiP test</h1>
+<video id="v" src="video.mp4" width="480" controls playsinline muted></video>
+<p>Play it, then run :pip</p>
+<script>document.getElementById('v').play().catch(() => {});</script>
+</body></html>

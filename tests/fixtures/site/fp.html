@@ -1,0 +1,26 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Fingerprint</title></head>
+<body style="font:14px ui-monospace,monospace;padding:1.5rem">
+<h1 style="font:16px system-ui">Fingerprint readback</h1>
+<pre id="o">reading…</pre>
+<script>
+const canvas = document.createElement('canvas');
+canvas.width = 120; canvas.height = 24;
+const ctx = canvas.getContext('2d');
+ctx.fillStyle = '#123'; ctx.fillRect(0, 0, 120, 24);
+ctx.fillStyle = '#fff'; ctx.font = '14px sans-serif'; ctx.fillText('nexus', 6, 17);
+let vendor = 'n/a', renderer = 'n/a';
+try {
+  const gl = document.createElement('canvas').getContext('webgl');
+  const dbg = gl && gl.getExtension('WEBGL_debug_renderer_info');
+  if (dbg) { vendor = gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL); renderer = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL); }
+} catch (error) { vendor = 'error'; }
+const out = {
+  cores: navigator.hardwareConcurrency,
+  zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  vendor, renderer,
+  canvas: canvas.toDataURL().slice(-40),
+  pixels: Array.from(ctx.getImageData(0, 0, 4, 1).data).join(','),
+};
+document.getElementById('o').textContent = JSON.stringify(out, null, 2);
+</script>
+</body></html>
