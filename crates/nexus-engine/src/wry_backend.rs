@@ -438,13 +438,23 @@ fn js_string(value: &str) -> String {
 }
 
 fn style_script(id: &str, css: &str) -> String {
+    // Init scripts run before the document has an element to append to on
+    // WebView2; wait for DOMContentLoaded in that case. Without this the
+    // stylesheet was silently dropped on Windows.
     format!(
-        "(function () {{ var id = {}; var style = document.getElementById(id); \
-         if (!style) {{ style = document.createElement('style'); style.id = id; \
-         (document.head || document.documentElement).appendChild(style); }} \
-         style.textContent = {}; }})();",
-        js_string(id),
-        js_string(css)
+        "(function () {{ \
+         var place = function () {{ \
+           var style = document.getElementById({id}); \
+           if (!style) {{ style = document.createElement('style'); style.id = {id}; \
+             style.textContent = {css}; }} \
+           var parent = document.head || document.documentElement; \
+           if (parent) {{ parent.appendChild(style); }} \
+         }}; \
+         if (document.head || document.documentElement) {{ place(); }} \
+         else {{ document.addEventListener('DOMContentLoaded', place, {{ once: true }}); }} \
+         }})();",
+        id = js_string(id),
+        css = js_string(css)
     )
 }
 
@@ -474,6 +484,7 @@ mod tests {
         let script = style_script("nexus-test", "body { color: red }");
         assert!(script.contains("\"nexus-test\""));
         assert!(script.contains("document.createElement('style')"));
+        assert!(script.contains("DOMContentLoaded"));
     }
 
     #[test]

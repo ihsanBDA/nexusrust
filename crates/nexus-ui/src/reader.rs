@@ -149,12 +149,19 @@ pub fn lite_mode_css() -> String {
 /// stays hidden across reloads and navigations.
 #[must_use]
 pub fn lite_mode_script(css: &str) -> String {
+    // At document start there may be no element to append to yet (WebView2);
+    // fall back to DOMContentLoaded so the style is never silently lost.
     format!(
         r#"(() => {{
-  const style = document.createElement('style');
-  style.id = 'nexus-lite-mode';
-  style.textContent = {};
-  (document.head || document.documentElement).appendChild(style);
+  const place = () => {{
+    const style = document.createElement('style');
+    style.id = 'nexus-lite-mode';
+    style.textContent = {};
+    const parent = document.head || document.documentElement;
+    if (parent) parent.appendChild(style);
+  }};
+  if (document.head || document.documentElement) place();
+  else document.addEventListener('DOMContentLoaded', place, {{ once: true }});
 }})();"#,
         js_string(css)
     )
@@ -251,6 +258,7 @@ mod tests {
         let script = lite_mode_script(&css);
         assert!(script.contains("nexus-lite-mode"));
         assert!(script.contains("document.head"));
+        assert!(script.contains("DOMContentLoaded"));
     }
 
     #[test]
