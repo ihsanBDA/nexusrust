@@ -43,6 +43,13 @@ pub enum HostEvent {
         /// File URL.
         url: Url,
     },
+    /// A browser shortcut pressed while the page had the keyboard.
+    Shortcut {
+        /// Owning tab.
+        tab: TabId,
+        /// Shortcut name, e.g. `ctrl+t`.
+        name: String,
+    },
     /// Find-in-page finished counting.
     FindResult {
         /// Owning tab.
@@ -116,6 +123,15 @@ impl WebViewHost for HostBridge {
 
     fn on_media_found(&self, _tab: TabId, _stream: nexus_engine::MediaStream) {
         // No media sniffer in Phase 1; the PiP window arrives in Phase 3.
+    }
+
+    fn on_ipc(&self, tab: TabId, message: String) {
+        if let Some(name) = message.strip_prefix("shortcut:") {
+            self.push(HostEvent::Shortcut {
+                tab,
+                name: name.to_owned(),
+            });
+        }
     }
 
     fn on_find_result(&self, tab: TabId, matches: u32) {

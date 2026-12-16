@@ -134,6 +134,7 @@ struct Browser {
     vault_save_open: bool,
     downloads: Arc<HttpDownloads>,
     download_dir: PathBuf,
+    profile_dir: PathBuf,
     downloads_open: bool,
     /// The container switcher is a panel, toggled by the toolbar.
     containers_open: bool,
@@ -163,7 +164,10 @@ impl Browser {
         let download_client = Arc::new(
             HyperClient::new().map_err(|err| format!("cannot start the HTTP client: {err}"))?,
         );
-        let downloads = Arc::new(HttpDownloads::new(download_client));
+        let downloads = Arc::new(HttpDownloads::open(
+            download_client,
+            data_dir.join("downloads.json"),
+        ));
         let download_dir = config
             .downloads
             .directory
@@ -252,6 +256,7 @@ impl Browser {
             vault_save_open: false,
             downloads,
             download_dir,
+            profile_dir: data_dir.to_path_buf(),
             downloads_open: false,
             status: String::new(),
         };
@@ -663,6 +668,25 @@ impl Browser {
         );
     }
 
+    /// `:clear`: removes history and the saved session. Bookmarks, the vault and
+    /// containers are user data, not browsing data, and stay.
+    fn clear_browsing_data(&mut self) {
+        let mut problems = Vec::new();
+        if let Err(err) = self.history.clear() {
+            problems.push(err.to_string());
+        }
+        if let Err(err) = self.sessions.clear() {
+            problems.push(err.to_string());
+        }
+        self.history_rows.clear();
+        if problems.is_empty() {
+            self.status =
+                "cleared history and session (bookmarks, vault, containers kept)".to_owned();
+        } else {
+            self.status = format!("clear failed: {}", problems.join("; "));
+        }
+    }
+
     // ----------------------------------------------------------- downloads
 
     /// Queues a download for the URL the page offered, named after the path.
@@ -898,7 +922,11 @@ impl Browser {
     /// Colour a tab label by its container. `None` for the default container and
     /// for private tabs, which the theme already distinguishes.
     fn container_color(&self, container: ContainerId) -> Option<egui::Color32> {
-        if container == DEFAULT_CONTAINER || container == PRIVATE_CONTAINER {
+        if container == PRIVATE_CONTAINER {
+            // Private tabs read as a different place: purple, no container needed.
+            return Some(egui::Color32::from_rgb(0xa8, 0x55, 0xf7));
+        }
+        if container == DEFAULT_CONTAINER {
             return None;
         }
         let found = self
@@ -1102,10 +1130,17 @@ impl Browser {
                     Err(err) => self.status = format!("cannot build the search URL: {err}"),
                 }
             }
-            Ok(OmniboxInput::Calculator(expression)) => {
-                self.status = format!("{expression} — the calculator panel is not wired yet");
-                self.omnibox.clear();
-            }
+            Ok(OmniboxInput::Calculator(expression)) => match nexus_ui::evaluate(&expression) {
+                Ok(value) => {
+                    let text = nexus_ui::format_result(value);
+                    self.status = format!("{expression} = {text}");
+                    self.omnibox = text;
+                }
+                Err(err) => {
+                    self.status = format!("{expression}: {err}");
+                    self.omnibox.clear();
+                }
+            },
             Ok(OmniboxInput::Command(OmniboxCommand::History)) => self.open_history(),
             Ok(OmniboxInput::Command(OmniboxCommand::Bookmarks)) => self.open_bookmarks(),
             Ok(OmniboxInput::Command(OmniboxCommand::Vault)) => self.open_vault(),
@@ -1123,10 +1158,33 @@ impl Browser {
                 }
             }
             Ok(OmniboxInput::Command(OmniboxCommand::Lite)) => self.toggle_lite(),
-            Ok(OmniboxInput::Command(command)) => {
-                self.status = format!(":{command:?} arrives in a later phase");
-                self.omnibox.clear();
+            Ok(OmniboxInput::Command(OmniboxCommand::Private)) => self.open_tab(true, None),
+            Ok(OmniboxInput::Command(OmniboxCommand::Containers)) => {
+                self.containers_open = true;
             }
+            Ok(OmniboxInput::Command(OmniboxCommand::Limits)) => {
+                let limits = &self.config.limits;
+                let sleep = &self.config.sleeping_tabs;
+                self.status = format!(
+                    "limits: RAM {} MB · CPU {} threads · down {} KiB/s · up {} KiB/s · sleep {} min",
+                    limits.ram_mb,
+                    limits.cpu_threads,
+                    limits.download_kbps,
+                    limits.upload_kbps,
+                    sleep.idle_minutes
+                );
+            }
+            Ok(OmniboxInput::Command(OmniboxCommand::Extensions)) => {
+                self.status =
+                    "extensions: 0 loaded (WASM runtime present; loader not wired)".to_owned();
+            }
+            Ok(OmniboxInput::Command(OmniboxCommand::Settings)) => {
+                self.status = format!(
+                    "settings: edit a TOML file and pass --config; profile at {}",
+                    self.profile_dir.display()
+                );
+            }
+            Ok(OmniboxInput::Command(OmniboxCommand::ClearData)) => self.clear_browsing_data(),
             Err(err) => self.status = err.to_string(),
         }
         // A command is not an address: put the active page's URL back.
@@ -1211,6 +1269,7 @@ impl Browser {
                     }
                 }
                 HostEvent::Download { tab, url } => self.start_download(tab, url),
+                HostEvent::Shortcut { name, .. } => self.handle_shortcut(&name),
                 HostEvent::FindResult { matches, .. } => self.find_matches = Some(matches),
             }
         }
@@ -1493,6 +1552,60 @@ impl Browser {
         actions
     }
 
+    /// Runs a browser shortcut that came from the page (the page held the
+    /// keyboard). The egui path in [`Self::shortcuts`] handles the same keys when
+    /// the chrome has focus.
+    fn handle_shortcut(&mut self, name: &str) {
+        let active = self.tabs.active();
+        match name {
+            "ctrl+t" => self.open_tab(false, None),
+            "ctrl+w" => {
+                if let Some(tab) = active {
+                    self.close_tab(tab);
+                }
+            }
+            "ctrl+l" => self.focus_omnibox = true,
+            "ctrl+f" => {
+                self.find_open = !self.find_open;
+                if !self.find_open {
+                    self.find_matches = None;
+                }
+            }
+            "ctrl+r" | "f5" => {
+                if let Some(tab) = active {
+                    self.apply(ShellAction::Reload { tab, hard: false });
+                }
+            }
+            "ctrl+shift+r" => {
+                if let Some(tab) = active {
+                    self.apply(ShellAction::Reload { tab, hard: true });
+                }
+            }
+            "ctrl+tab" => {
+                let tabs = self.tabs.tabs().to_vec();
+                if let (Some(current), true) = (
+                    tabs.iter().position(|tab| Some(tab.id) == active),
+                    tabs.len() > 1,
+                ) {
+                    if let Some(next) = tabs.get((current + 1) % tabs.len()) {
+                        self.activate_tab(next.id);
+                    }
+                }
+            }
+            "alt+left" => {
+                if let Some(tab) = active {
+                    self.apply(ShellAction::Back(tab));
+                }
+            }
+            "alt+right" => {
+                if let Some(tab) = active {
+                    self.apply(ShellAction::Forward(tab));
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn tab_strip(&self, ui: &mut egui::Ui, actions: &mut Vec<ShellAction>) {
         let active = self.tabs.active();
         let tabs: Vec<Tab> = self.tabs.tabs().to_vec();
@@ -1738,6 +1851,7 @@ impl Browser {
             ("reader", "Reader mode"),
             ("pip", "Picture-in-picture"),
             ("vault", "Password vault"),
+            ("private", "New private tab"),
             ("lite", "Text-only mode"),
         ] {
             candidates.push(Suggestion::new(
@@ -1805,9 +1919,13 @@ impl Browser {
         let mut chosen = None;
         let mut create = false;
         let mut close = false;
+        let mut private = false;
         ui.horizontal_wrapped(|ui| {
             if ui.button("Default").clicked() {
                 chosen = Some(DEFAULT_CONTAINER);
+            }
+            if ui.button("Private tab").clicked() {
+                private = true;
             }
             for (id, name, color) in entries {
                 if ui.button(egui::RichText::new(name).color(color)).clicked() {
@@ -1821,7 +1939,10 @@ impl Browser {
                 close = true;
             }
         });
-        if let Some(container) = chosen {
+        if private {
+            self.containers_open = false;
+            self.open_tab(true, None);
+        } else if let Some(container) = chosen {
             self.containers_open = false;
             self.open_tab_in(container, false, None);
         } else if create {

@@ -145,6 +145,9 @@ pub trait WebViewHost: Send + Sync {
     fn on_download(&self, view: TabId, url: Url) -> bool;
     /// The page exposed a playable stream.
     fn on_media_found(&self, view: TabId, stream: MediaStream);
+    /// A message the injected page script sent through `window.ipc.postMessage`.
+    /// Used for browser shortcuts while the page holds the keyboard.
+    fn on_ipc(&self, view: TabId, message: String);
     /// The match count for the last [`WebViewBackend::find_in_page`] call.
     ///
     /// Find is asynchronous on every platform, so the result arrives here

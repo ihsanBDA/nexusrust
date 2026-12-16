@@ -6,6 +6,7 @@
 //! `wgpu` and hosts the `wry` views.
 
 pub mod action;
+pub mod calculator;
 pub mod error;
 pub mod layout;
 pub mod omnibox;
@@ -14,6 +15,7 @@ pub mod reader;
 pub mod sidebar;
 
 pub use action::{ActionSink, ShellAction};
+pub use calculator::{CalcError, evaluate, format_result};
 pub use error::UiError;
 pub use layout::{Rect, SplitAxis, SplitLayout};
 pub use omnibox::{

@@ -39,6 +39,36 @@ body{background:transparent!important}\
 img,video,picture,canvas,svg,iframe{filter:invert(1) hue-rotate(180deg)}\
 *{scrollbar-color:#555 #111}";
 
+// Browser shortcuts are read by egui only while the chrome has focus. A page
+// that holds the keyboard swallows them, so the same keys are captured in the
+// page (capture phase, before page listeners) and sent to the host over the
+// IPC bridge wry injects as `window.ipc.postMessage`.
+const SHORTCUT_SCRIPT: &str = r#"
+(function () {
+  if (window.__nexusShortcuts) return;
+  window.__nexusShortcuts = true;
+  window.addEventListener('keydown', function (event) {
+    if (!window.ipc || !window.ipc.postMessage) return;
+    var key = event.key;
+    var lower = key.length === 1 ? key.toLowerCase() : key;
+    var mod = (event.ctrlKey || event.metaKey) && !event.altKey;
+    var name = null;
+    if (mod && event.shiftKey && (lower === 'r' || lower === 'R')) name = 'ctrl+shift+r';
+    else if (mod && !event.shiftKey) {
+      if (lower === 't' || lower === 'w' || lower === 'l' || lower === 'f' || lower === 'r') name = 'ctrl+' + lower;
+      else if (key === 'Tab') name = 'ctrl+tab';
+    } else if (event.altKey && key === 'ArrowLeft') name = 'alt+left';
+    else if (event.altKey && key === 'ArrowRight') name = 'alt+right';
+    else if (key === 'F5') name = 'f5';
+    if (name) {
+      event.preventDefault();
+      event.stopPropagation();
+      window.ipc.postMessage('shortcut:' + name);
+    }
+  }, { capture: true });
+})();
+"#;
+
 const USER_CSS_ID: &str = "nexus-user-css";
 const DARK_CSS_ID: &str = "nexus-force-dark";
 
@@ -135,6 +165,12 @@ impl<W: HasWindowHandle> WebViewFactory for WryFactory<W> {
             .with_focused(true)
             .with_clipboard(true)
             .with_autoplay(false)
+            .with_ipc_handler({
+                let host = Arc::clone(&host);
+                move |request: wry::http::Request<String>| {
+                    host.on_ipc(tab, request.body().clone());
+                }
+            })
             .with_document_title_changed_handler({
                 let host = Arc::clone(&host);
                 move |title| host.on_title_changed(tab, title)
@@ -166,6 +202,7 @@ impl<W: HasWindowHandle> WebViewFactory for WryFactory<W> {
                 }
             });
 
+        builder = builder.with_initialization_script(SHORTCUT_SCRIPT);
         for script in &spec.scripts {
             builder = builder.with_initialization_script(script);
         }
@@ -485,6 +522,13 @@ mod tests {
         assert!(script.contains("\"nexus-test\""));
         assert!(script.contains("document.createElement('style')"));
         assert!(script.contains("DOMContentLoaded"));
+    }
+
+    #[test]
+    fn shortcut_script_uses_the_ipc_bridge() {
+        assert!(SHORTCUT_SCRIPT.contains("window.ipc.postMessage"));
+        assert!(SHORTCUT_SCRIPT.contains("'ctrl+' + lower"));
+        assert!(SHORTCUT_SCRIPT.contains("capture: true"));
     }
 
     #[test]

@@ -1,20 +1,26 @@
-//! Download manager: segmented requests, resume, checksum verification.
+//! Download manager: parallel range segments, pause/resume, checksum, restart.
 //!
-//! One worker thread per download. The worker asks the HTTP client for the
-//! remaining ranges one at a time and appends them to `<destination>.part`; a
-//! pause is honoured between ranges, so the partial file is always a clean
-//! prefix of the file. Resume continues from the recorded offset, which is what
-//! makes an interrupted download cheap instead of restarting it.
+//! A download is split into up to `segments` contiguous byte ranges. One worker
+//! thread per range fetches it in 128 KiB requests and writes 16 KiB slices at
+//! its own offset, so progress is smooth, the bandwidth limiter applies per
+//! slice, and a pause is honoured within a fraction of a second.
 //!
-//! `sha2` verifies the finished file when the caller supplies a digest. Nothing
-//! is renamed into place until it matches.
+//! The plan (ranges, per-range next offset) is persisted next to the profile as
+//! JSON after every chunk. A download interrupted by a pause **or by closing
+//! the browser** comes back as Paused after a restart and continues from the
+//! recorded offsets: the `.part` file holds a byte-for-byte prefix of every
+//! range already fetched.
+//!
+//! SHA-256 is verified before the `.part` file is renamed into place.
 
 use std::collections::BTreeMap;
 use std::io::{Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use nexus_core::DownloadId;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::download::{DownloadManager, DownloadProgress, DownloadSpec, DownloadState};
@@ -29,8 +35,33 @@ const MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const CHUNK_BYTES: u64 = 128 * 1024;
 /// Bytes written between two limiter checks and progress updates.
 const SLICE_BYTES: usize = 16 * 1024;
+/// Marker carried through the error type for "stopped on purpose".
+const PAUSED: &str = "paused";
 
-/// Shared state for one download, readable while the worker runs.
+/// One contiguous piece of the file: `[start, end]` inclusive and the next byte
+/// that still has to be fetched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Segment {
+    start: u64,
+    end: u64,
+    next: u64,
+}
+
+impl Segment {
+    fn done(&self) -> bool {
+        self.next > self.end
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+struct Plan {
+    /// Whether the server honours byte ranges.
+    ranges: bool,
+    /// Empty while the total size is unknown.
+    segments: Vec<Segment>,
+}
+
+/// Shared state for one download, readable while its workers run.
 struct Entry {
     id: DownloadId,
     spec: DownloadSpec,
@@ -41,6 +72,7 @@ struct Entry {
     active: AtomicU8,
     pause: AtomicBool,
     cancel: AtomicBool,
+    plan: Mutex<Plan>,
 }
 
 impl Entry {
@@ -69,32 +101,127 @@ impl Entry {
             active_segments: self.active.load(Ordering::Relaxed),
         }
     }
+
+    fn segments_done(&self) -> bool {
+        let plan = self
+            .plan
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !plan.segments.is_empty() && plan.segments.iter().all(Segment::done)
+    }
 }
+
+/// Persisted form of an unfinished download.
+#[derive(Debug, Serialize, Deserialize)]
+struct StoredDownload {
+    id: u64,
+    url: String,
+    destination: PathBuf,
+    segments: u8,
+    sha256: Option<String>,
+    referrer: Option<String>,
+    limit_bps: Option<u64>,
+    total: u64,
+    ranges: bool,
+    plan: Vec<Segment>,
+}
+
+type SharedEntries = Arc<Mutex<BTreeMap<u64, Arc<Entry>>>>;
 
 /// Download manager on top of an [`HttpClient`].
 pub struct HttpDownloads {
     client: Arc<dyn HttpClient>,
-    next_id: AtomicU64,
-    entries: Mutex<BTreeMap<u64, Arc<Entry>>>,
+    next_id: Arc<AtomicU64>,
+    entries: SharedEntries,
+    /// JSON file with unfinished downloads; `None` keeps state in memory only.
+    state_path: Option<PathBuf>,
+    save_lock: Arc<Mutex<()>>,
 }
 
 impl std::fmt::Debug for HttpDownloads {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HttpDownloads")
             .field("known", &self.entries().len())
+            .field("state_path", &self.state_path)
             .finish_non_exhaustive()
     }
 }
 
 impl HttpDownloads {
-    /// Builds a manager around a client.
+    /// Builds a manager around a client; state lives in memory only.
     #[must_use]
     pub fn new(client: Arc<dyn HttpClient>) -> Self {
         Self {
             client,
-            next_id: AtomicU64::new(1),
-            entries: Mutex::new(BTreeMap::new()),
+            next_id: Arc::new(AtomicU64::new(1)),
+            entries: Arc::new(Mutex::new(BTreeMap::new())),
+            state_path: None,
+            save_lock: Arc::new(Mutex::new(())),
         }
+    }
+
+    /// Builds a manager that remembers unfinished downloads in `state_path`
+    /// across restarts. Restored downloads come back as Paused.
+    pub fn open(client: Arc<dyn HttpClient>, state_path: impl Into<PathBuf>) -> Self {
+        let path = state_path.into();
+        let manager = Self {
+            client,
+            next_id: Arc::new(AtomicU64::new(1)),
+            entries: Arc::new(Mutex::new(BTreeMap::new())),
+            state_path: Some(path.clone()),
+            save_lock: Arc::new(Mutex::new(())),
+        };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(_) => return manager,
+        };
+        let stored: Vec<StoredDownload> = serde_json::from_str(&text).unwrap_or_default();
+        let mut highest = 0_u64;
+        for item in stored {
+            let Ok(url) = url::Url::parse(&item.url) else {
+                continue;
+            };
+            let total = item.total;
+            let part = part_path(&item.destination);
+            let part_len = std::fs::metadata(&part).map_or(0, |meta| meta.len());
+            // A segment cannot claim bytes the partial file does not hold.
+            let mut plan = item.plan;
+            for segment in &mut plan {
+                if segment.next > part_len + 1 {
+                    segment.next = segment.start.min(part_len);
+                }
+            }
+            let downloaded: u64 = plan.iter().map(|s| s.next.saturating_sub(s.start)).sum();
+            let entry = Arc::new(Entry {
+                id: DownloadId::new(item.id),
+                spec: DownloadSpec {
+                    url,
+                    destination: item.destination,
+                    segments: item.segments,
+                    expected_sha256: item.sha256.as_deref().and_then(parse_hex32),
+                    referrer: item
+                        .referrer
+                        .as_deref()
+                        .and_then(|raw| url::Url::parse(raw).ok()),
+                    limit_bps: item.limit_bps,
+                },
+                state: Mutex::new(DownloadState::Paused),
+                downloaded: AtomicU64::new(downloaded),
+                total: AtomicU64::new(total),
+                speed: AtomicU64::new(0),
+                active: AtomicU8::new(0),
+                pause: AtomicBool::new(true),
+                cancel: AtomicBool::new(false),
+                plan: Mutex::new(Plan {
+                    ranges: item.ranges,
+                    segments: plan,
+                }),
+            });
+            highest = highest.max(item.id);
+            manager.entries().insert(item.id, entry);
+        }
+        manager.next_id.store(highest + 1, Ordering::Relaxed);
+        manager
     }
 
     fn entries(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, Arc<Entry>>> {
@@ -109,30 +236,109 @@ impl HttpDownloads {
             .cloned()
             .ok_or(NetError::DownloadNotFound(id))
     }
-}
 
-/// The worker: resolve the size, then append ranges until done or paused.
-fn run(client: Arc<dyn HttpClient>, entry: Arc<Entry>) {
-    {
-        entry.set_state(DownloadState::Running);
-        entry.active.store(1, Ordering::Relaxed);
-        let result = transfer(client.as_ref(), &entry);
-        entry.active.store(0, Ordering::Relaxed);
-        match result {
-            Ok(()) => {
-                entry.set_state(DownloadState::Completed);
-            }
-            Err(NetError::Transport(reason)) if reason == PAUSED => {
-                entry.set_state(DownloadState::Paused);
-            }
-            Err(err) => {
-                entry.set_state(DownloadState::Failed(err.to_string()));
-            }
-        }
+    fn save(&self) {
+        save_state(&self.entries, self.state_path.as_deref(), &self.save_lock);
     }
 }
 
-fn transfer(client: &dyn HttpClient, entry: &Entry) -> Result<(), NetError> {
+/// Writes every unfinished download to the state file, atomically.
+fn save_state(entries: &SharedEntries, state_path: Option<&Path>, save_lock: &Mutex<()>) {
+    let Some(path) = state_path else { return };
+    let _guard = save_lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut stored = Vec::new();
+    for entry in entries
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .values()
+    {
+        if !matches!(
+            entry.state(),
+            DownloadState::Queued | DownloadState::Running | DownloadState::Paused
+        ) {
+            continue;
+        }
+        let plan = entry
+            .plan
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if plan.segments.is_empty() {
+            continue;
+        }
+        stored.push(StoredDownload {
+            id: entry.id.get(),
+            url: entry.spec.url.to_string(),
+            destination: entry.spec.destination.clone(),
+            segments: entry.spec.segments,
+            sha256: entry.spec.expected_sha256.map(|digest| hex(&digest)),
+            referrer: entry.spec.referrer.as_ref().map(url::Url::to_string),
+            limit_bps: entry.spec.limit_bps,
+            total: entry.total.load(Ordering::Relaxed),
+            ranges: plan.ranges,
+            plan: plan.segments,
+        });
+    }
+    let json = serde_json::to_string(&stored).unwrap_or_else(|_| "[]".to_owned());
+    if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let temporary = path.with_extension("json.tmp");
+    if std::fs::write(&temporary, json).is_ok() {
+        let _ = std::fs::rename(&temporary, path);
+    }
+}
+
+fn start_worker(
+    client: Arc<dyn HttpClient>,
+    entries: SharedEntries,
+    state_path: Option<PathBuf>,
+    save_lock: Arc<Mutex<()>>,
+    entry: Arc<Entry>,
+) -> Result<(), NetError> {
+    std::thread::Builder::new()
+        .name("nexus-download".to_owned())
+        .spawn(move || run(client, entries, state_path, save_lock, entry))
+        .map(|_| ())
+        .map_err(|err| NetError::Transport(format!("cannot start a download worker: {err}")))
+}
+
+/// The download worker: probes the size, prepares the plan, runs one thread per
+/// segment and finalises when every segment is done.
+fn run(
+    client: Arc<dyn HttpClient>,
+    entries: SharedEntries,
+    state_path: Option<PathBuf>,
+    save_lock: Arc<Mutex<()>>,
+    entry: Arc<Entry>,
+) {
+    entry.set_state(DownloadState::Running);
+    entry.pause.store(false, Ordering::Relaxed);
+    let result = transfer(&client, &entry, &entries, state_path.as_deref(), &save_lock);
+    entry.active.store(0, Ordering::Relaxed);
+    match result {
+        Ok(()) => {
+            entry.set_state(DownloadState::Completed);
+        }
+        Err(NetError::Transport(reason)) if reason == PAUSED => {
+            entry.set_state(DownloadState::Paused);
+        }
+        Err(err) => {
+            entry.set_state(DownloadState::Failed(err.to_string()));
+        }
+    }
+    save_state(&entries, state_path.as_deref(), &save_lock);
+}
+
+fn transfer(
+    client: &Arc<dyn HttpClient>,
+    entry: &Arc<Entry>,
+    entries: &SharedEntries,
+    state_path: Option<&Path>,
+    save_lock: &Arc<Mutex<()>>,
+) -> Result<(), NetError> {
     let spec = &entry.spec;
     let part = part_path(&spec.destination);
     if let Some(parent) = part.parent().filter(|dir| !dir.as_os_str().is_empty()) {
@@ -140,105 +346,86 @@ fn transfer(client: &dyn HttpClient, entry: &Entry) -> Result<(), NetError> {
             .map_err(|err| NetError::Io(format!("cannot create {}: {err}", parent.display())))?;
     }
 
-    let (total, ranges) = match probe(client, spec)? {
-        Probe::Sized { total, ranges } => {
-            entry.total.store(total, Ordering::Relaxed);
-            if total > MAX_BYTES {
-                return Err(NetError::Transport(format!(
-                    "{} is larger than the {} byte ceiling",
-                    spec.url, MAX_BYTES
-                )));
+    // Build or reuse the plan.
+    let needs_plan = entry
+        .plan
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .segments
+        .is_empty();
+    if needs_plan {
+        let (total, ranges) = match probe(client.as_ref(), spec)? {
+            Probe::Sized { total, ranges } => {
+                if total > MAX_BYTES {
+                    return Err(NetError::Transport(format!(
+                        "{} is larger than the {} byte ceiling",
+                        spec.url, MAX_BYTES
+                    )));
+                }
+                (total, ranges)
             }
-            (total, ranges)
+            Probe::Unknown => (0, false),
+        };
+        if total > 0 {
+            entry.total.store(total, Ordering::Relaxed);
+            let segments_wanted = if ranges {
+                u64::from(spec.segments.clamp(1, 16)).min(total.div_ceil(CHUNK_BYTES).max(1))
+            } else {
+                1
+            };
+            let base = total / segments_wanted;
+            let extra = total % segments_wanted;
+            let mut plan = Vec::new();
+            let mut start = 0_u64;
+            for index in 0..segments_wanted {
+                let len = base + u64::from(index < extra);
+                plan.push(Segment {
+                    start,
+                    end: start + len - 1,
+                    next: start,
+                });
+                start += len;
+            }
+            *entry
+                .plan
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Plan {
+                ranges,
+                segments: plan,
+            };
         }
-        Probe::Unknown => (0, false),
-    };
+    }
 
-    let mut file = std::fs::OpenOptions::new()
+    let plan = entry
+        .plan
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+
+    let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
         .open(&part)
         .map_err(|err| NetError::Io(format!("cannot open {}: {err}", part.display())))?;
-    let mut offset = file
-        .metadata()
-        .map_err(|err| NetError::Io(format!("cannot stat {}: {err}", part.display())))?
-        .len();
-    if total > 0 && !ranges && offset > 0 {
-        // Without range support a partial file cannot be resumed; start
-        // over instead of producing a corrupt file.
-        offset = 0;
+
+    if plan.segments.is_empty() {
+        // Unknown size: one stream, not resumable, restarted from zero.
         file.set_len(0)
             .map_err(|err| NetError::Io(format!("cannot truncate the partial file: {err}")))?;
-    }
-    entry.downloaded.store(offset, Ordering::Relaxed);
-
-    let limiter = spec
-        .limit_bps
-        .map_or(Ok(None), |bps| TokenBucket::new(bps, now_ms()).map(Some))?;
-    let segments = spec.segments.clamp(1, 16);
-    let started = std::time::Instant::now();
-    let mut bytes_this_run = 0_u64;
-
-    if total > 0 {
-        while offset < total {
-            if entry.cancel.load(Ordering::Relaxed) {
-                return Err(NetError::Transport("cancelled".to_owned()));
-            }
-            if entry.pause.load(Ordering::Relaxed) {
-                return Err(NetError::Transport(PAUSED.to_owned()));
-            }
-            // Spread the file over the requested segments, in bounded chunks.
-            let span = total.div_ceil(u64::from(segments)).max(1);
-            let budget = span.clamp(1, CHUNK_BYTES);
-            let end = (offset + budget).min(total) - 1;
-            let asked = ranges.then_some((offset, end));
-            let response = fetch(client, spec, asked)?;
-            let chunk = match response.status {
-                206 => response.body,
-                200 if asked.is_some() => {
-                    // The server ignored the range and sent the whole file:
-                    // start over rather than appending it at an offset.
-                    offset = 0;
-                    file.set_len(0).map_err(|err| {
-                        NetError::Io(format!("cannot truncate the partial file: {err}"))
-                    })?;
-                    response.body
-                }
-                200 => response.body,
-                status => {
-                    return Err(NetError::Http {
-                        url: spec.url.to_string(),
-                        status,
-                    });
-                }
-            };
-            if chunk.is_empty() {
-                return Err(NetError::Transport(
-                    "the server sent an empty body".to_owned(),
-                ));
-            }
-            write_body(
-                entry,
-                &mut file,
-                &chunk,
-                &mut offset,
-                limiter.as_ref(),
-                &mut bytes_this_run,
-                started,
-                total,
-            )?;
-        }
-    } else {
-        // No `Content-Length`: one stream, appended as it arrives.
-        let response = fetch(client, spec, None)?;
+        let response = fetch(client.as_ref(), spec, None)?;
         if !response.is_success() {
             return Err(NetError::Http {
                 url: spec.url.to_string(),
                 status: response.status,
             });
         }
+        let limiter = limiter_for(spec)?;
+        let mut offset = 0_u64;
+        let mut bytes_this_run = 0_u64;
+        let started = std::time::Instant::now();
+        let mut file = file;
         write_body(
             entry,
             &mut file,
@@ -249,54 +436,305 @@ fn transfer(client: &dyn HttpClient, entry: &Entry) -> Result<(), NetError> {
             started,
             0,
         )?;
+        file.flush()
+            .map_err(|err| NetError::Io(format!("cannot flush: {err}")))?;
+        drop(file);
+        verify_and_place(spec, &part)?;
+        entry.speed.store(0, Ordering::Relaxed);
+        return Ok(());
     }
 
-    file.flush()
+    // A segment that has already fetched bytes must find them in the file.
+    let required = plan
+        .segments
+        .iter()
+        .filter(|segment| segment.next > segment.start)
+        .map(|segment| segment.next)
+        .max()
+        .unwrap_or(0);
+    let current_len = file.metadata().map_or(0, |meta| meta.len());
+    if current_len < required {
+        return Err(NetError::Io(format!(
+            "{} is shorter than the recorded progress",
+            part.display()
+        )));
+    }
+    if !plan.ranges {
+        // Without range support only a single segment, starting at zero, is valid.
+        file.set_len(0)
+            .map_err(|err| NetError::Io(format!("cannot truncate the partial file: {err}")))?;
+        let mut fixed = plan.clone();
+        fixed.segments = vec![Segment {
+            start: 0,
+            end: plan.segments[0].end,
+            next: 0,
+        }];
+        *entry
+            .plan
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = fixed;
+    }
+    let downloaded: u64 = plan
+        .segments
+        .iter()
+        .map(|s| s.next.saturating_sub(s.start))
+        .sum();
+    entry.downloaded.store(downloaded, Ordering::Relaxed);
+    if entry.segments_done() {
+        drop(file);
+        verify_and_place(spec, &part)?;
+        return Ok(());
+    }
+    save_state(entries, state_path, save_lock);
+
+    let file = Arc::new(Mutex::new(file));
+    let shared = Arc::new(SharedRun {
+        client: Arc::clone(client),
+        entry: Arc::clone(entry),
+        file: Arc::clone(&file),
+        entries: Arc::clone(entries),
+        state_path: state_path.map(Path::to_path_buf),
+        save_lock: Arc::clone(save_lock),
+        limiter: limiter_for(spec)?,
+        bytes_this_run: AtomicU64::new(0),
+        started: std::time::Instant::now(),
+        failure: Mutex::new(None),
+        stopped: AtomicBool::new(false),
+    });
+
+    let segment_count = plan.segments.len();
+    let threads = segment_count.clamp(1, 16);
+    let mut handles = Vec::new();
+    for worker in 0..threads {
+        let shared = Arc::clone(&shared);
+        let handle = std::thread::Builder::new()
+            .name("nexus-segment".to_owned())
+            .spawn(move || {
+                shared.entry.active.fetch_add(1, Ordering::Relaxed);
+                shared.worker(worker, threads);
+                shared.entry.active.fetch_sub(1, Ordering::Relaxed);
+            })
+            .map_err(|err| NetError::Transport(format!("cannot start a segment worker: {err}")))?;
+        handles.push(handle);
+    }
+    for handle in handles {
+        let _ = handle.join();
+    }
+
+    let failure = shared
+        .failure
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if let Some(err) = failure {
+        return Err(err);
+    }
+    if entry.pause.load(Ordering::Relaxed) {
+        return Err(NetError::Transport(PAUSED.to_owned()));
+    }
+    if !entry.segments_done() {
+        return Err(NetError::Transport(
+            "download ended before every segment was complete".to_owned(),
+        ));
+    }
+    file.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .flush()
         .map_err(|err| NetError::Io(format!("cannot flush: {err}")))?;
     drop(file);
-
-    if let Some(expected) = spec.expected_sha256 {
-        let actual = sha256_file(&part)?;
-        if actual != expected {
-            return Err(NetError::Checksum {
-                expected: hex(&expected),
-                actual: hex(&actual),
-            });
-        }
-    }
-
-    std::fs::rename(&part, &spec.destination).map_err(|err| {
-        NetError::Io(format!(
-            "cannot move {} to {}: {err}",
-            part.display(),
-            spec.destination.display()
-        ))
-    })?;
+    verify_and_place(spec, &part)?;
     entry.speed.store(0, Ordering::Relaxed);
     Ok(())
 }
 
-fn fetch(
-    client: &dyn HttpClient,
-    spec: &DownloadSpec,
-    range: Option<(u64, u64)>,
-) -> Result<HttpResponse, NetError> {
-    let mut request = HttpRequest::get(spec.url.clone());
-    request.range = range;
-    if let Some(referrer) = &spec.referrer {
-        request
-            .headers
-            .push(("referer".to_owned(), referrer.as_str().to_owned()));
-    }
-    pollster::block_on(client.send(request))
+/// Everything the segment threads share.
+struct SharedRun {
+    client: Arc<dyn HttpClient>,
+    entry: Arc<Entry>,
+    file: Arc<Mutex<std::fs::File>>,
+    entries: SharedEntries,
+    state_path: Option<PathBuf>,
+    save_lock: Arc<Mutex<()>>,
+    limiter: Option<TokenBucket>,
+    bytes_this_run: AtomicU64,
+    started: std::time::Instant,
+    failure: Mutex<Option<NetError>>,
+    stopped: AtomicBool,
 }
 
-/// Marker carried through the error type for "stopped on purpose".
-const PAUSED: &str = "paused";
+impl SharedRun {
+    fn worker(&self, worker: usize, workers: usize) {
+        let segment_count = self
+            .entry
+            .plan
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .segments
+            .len();
+        // Segment `i` belongs to worker `i % workers`.
+        let mut index = worker;
+        while index < segment_count {
+            if let Err(err) = self.run_segment(index) {
+                let mut failure = self
+                    .failure
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if failure.is_none() {
+                    *failure = Some(err);
+                }
+                self.stopped.store(true, Ordering::Relaxed);
+                return;
+            }
+            index += workers;
+        }
+    }
 
-/// Writes a received body in slices: limiter check, pause/cancel check and
-/// progress update every [`SLICE_BYTES`]. Returns `PAUSED`/`cancelled` as a
-/// transport error with the partial data already on disk.
+    fn run_segment(&self, index: usize) -> Result<(), NetError> {
+        loop {
+            if self.stopped.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            if self.entry.cancel.load(Ordering::Relaxed) {
+                return Err(NetError::Transport("cancelled".to_owned()));
+            }
+            if self.entry.pause.load(Ordering::Relaxed) {
+                return Err(NetError::Transport(PAUSED.to_owned()));
+            }
+            let Some(segment) = self.segment(index) else {
+                return Ok(());
+            };
+            if segment.next > segment.end {
+                return Ok(());
+            }
+            let end = (segment.next + CHUNK_BYTES - 1).min(segment.end);
+            let asked = if self.ranges() {
+                Some((segment.next, end))
+            } else {
+                None
+            };
+            let response = fetch(self.client.as_ref(), &self.entry.spec, asked)?;
+            let chunk = match response.status {
+                206 => response.body,
+                200 if asked.is_some() => {
+                    // The server ignored the range: only safe when this is the
+                    // single, whole-file segment.
+                    let single = self
+                        .entry
+                        .plan
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .segments
+                        .len()
+                        == 1;
+                    if !single {
+                        return Err(NetError::RangeUnsupported(
+                            "the server ignored a range request mid-flight".to_owned(),
+                        ));
+                    }
+                    self.reset_plan_to_zero();
+                    response.body
+                }
+                200 => response.body,
+                status => {
+                    return Err(NetError::Http {
+                        url: self.entry.spec.url.to_string(),
+                        status,
+                    });
+                }
+            };
+            if chunk.is_empty() {
+                return Err(NetError::Transport(
+                    "the server sent an empty body".to_owned(),
+                ));
+            }
+
+            // Write slice by slice: limiter, pause/cancel and progress per slice.
+            let mut cursor = segment.next;
+            for slice in chunk.chunks(SLICE_BYTES) {
+                if self.stopped.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                if self.entry.cancel.load(Ordering::Relaxed) {
+                    return Err(NetError::Transport("cancelled".to_owned()));
+                }
+                if self.entry.pause.load(Ordering::Relaxed) {
+                    return Err(NetError::Transport(PAUSED.to_owned()));
+                }
+                if let Some(limiter) = &self.limiter {
+                    wait_for(limiter, slice.len() as u64);
+                }
+                {
+                    let mut file = self
+                        .file
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    file.seek(SeekFrom::Start(cursor))
+                        .map_err(|err| NetError::Io(format!("cannot seek: {err}")))?;
+                    file.write_all(slice)
+                        .map_err(|err| NetError::Io(format!("cannot write: {err}")))?;
+                }
+                cursor += slice.len() as u64;
+                self.advance_segment(index, cursor);
+                let bytes = self
+                    .bytes_this_run
+                    .fetch_add(slice.len() as u64, Ordering::Relaxed)
+                    + slice.len() as u64;
+                self.entry
+                    .downloaded
+                    .fetch_add(slice.len() as u64, Ordering::Relaxed);
+                self.entry
+                    .speed
+                    .store(bytes_per_second(bytes, self.started), Ordering::Relaxed);
+            }
+            // One save per chunk keeps the state file fresh without turning a
+            // fast local download into a write storm.
+            save_state(&self.entries, self.state_path.as_deref(), &self.save_lock);
+        }
+    }
+
+    fn ranges(&self) -> bool {
+        self.entry
+            .plan
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .ranges
+    }
+
+    fn segment(&self, index: usize) -> Option<Segment> {
+        self.entry
+            .plan
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .segments
+            .get(index)
+            .copied()
+    }
+
+    fn advance_segment(&self, index: usize, cursor: u64) {
+        if let Some(segment) = self
+            .entry
+            .plan
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .segments
+            .get_mut(index)
+        {
+            segment.next = cursor;
+        }
+    }
+
+    fn reset_plan_to_zero(&self) {
+        let mut plan = self
+            .entry
+            .plan
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(segment) = plan.segments.first_mut() {
+            segment.next = 0;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_body(
     entry: &Entry,
@@ -324,7 +762,6 @@ fn write_body(
             .map_err(|err| NetError::Io(format!("cannot write: {err}")))?;
         *offset += slice.len() as u64;
         *bytes_this_run += slice.len() as u64;
-        // Never claim more bytes than the file holds.
         let shown = if total > 0 {
             (*offset).min(total)
         } else {
@@ -339,7 +776,46 @@ fn write_body(
     Ok(())
 }
 
-fn part_path(destination: &std::path::Path) -> std::path::PathBuf {
+fn limiter_for(spec: &DownloadSpec) -> Result<Option<TokenBucket>, NetError> {
+    spec.limit_bps
+        .map_or(Ok(None), |bps| TokenBucket::new(bps, now_ms()).map(Some))
+}
+
+fn verify_and_place(spec: &DownloadSpec, part: &Path) -> Result<(), NetError> {
+    if let Some(expected) = spec.expected_sha256 {
+        let actual = sha256_file(part)?;
+        if actual != expected {
+            return Err(NetError::Checksum {
+                expected: hex(&expected),
+                actual: hex(&actual),
+            });
+        }
+    }
+    std::fs::rename(part, &spec.destination).map_err(|err| {
+        NetError::Io(format!(
+            "cannot move {} to {}: {err}",
+            part.display(),
+            spec.destination.display()
+        ))
+    })
+}
+
+fn fetch(
+    client: &dyn HttpClient,
+    spec: &DownloadSpec,
+    range: Option<(u64, u64)>,
+) -> Result<HttpResponse, NetError> {
+    let mut request = HttpRequest::get(spec.url.clone());
+    request.range = range;
+    if let Some(referrer) = &spec.referrer {
+        request
+            .headers
+            .push(("referer".to_owned(), referrer.as_str().to_owned()));
+    }
+    pollster::block_on(client.send(request))
+}
+
+fn part_path(destination: &Path) -> PathBuf {
     let mut name = destination
         .file_name()
         .map_or_else(|| "download".into(), |name| name.to_os_string());
@@ -385,7 +861,9 @@ fn wait_for(limiter: &dyn RateLimiter, bytes: u64) {
     loop {
         match limiter.reserve(bytes, now_ms()) {
             None | Some(0) => return,
-            Some(wait_ms) => std::thread::sleep(std::time::Duration::from_millis(wait_ms.min(200))),
+            Some(wait_ms) => {
+                std::thread::sleep(std::time::Duration::from_millis(wait_ms.min(200)));
+            }
         }
     }
 }
@@ -405,7 +883,7 @@ fn bytes_per_second(bytes: u64, started: std::time::Instant) -> u64 {
     }
 }
 
-fn sha256_file(path: &std::path::Path) -> Result<[u8; 32], NetError> {
+fn sha256_file(path: &Path) -> Result<[u8; 32], NetError> {
     let mut file = std::fs::File::open(path)
         .map_err(|err| NetError::Io(format!("cannot read {}: {err}", path.display())))?;
     let mut hasher = Sha256::new();
@@ -420,6 +898,17 @@ fn hex(bytes: &[u8]) -> String {
         out.push_str(&format!("{byte:02x}"));
     }
     out
+}
+
+fn parse_hex32(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64 {
+        return None;
+    }
+    let mut out = [0_u8; 32];
+    for (index, chunk) in text.as_bytes().chunks(2).enumerate() {
+        out[index] = u8::from_str_radix(std::str::from_utf8(chunk).ok()?, 16).ok()?;
+    }
+    Some(out)
 }
 
 fn now_ms() -> u64 {
@@ -449,10 +938,17 @@ impl DownloadManager for HttpDownloads {
             active: AtomicU8::new(0),
             pause: AtomicBool::new(false),
             cancel: AtomicBool::new(false),
+            plan: Mutex::new(Plan::default()),
         });
         self.entries().insert(id.get(), Arc::clone(&entry));
-        if let Err(err) = start_worker(Arc::clone(&self.client), Arc::clone(&entry)) {
-            entry.set_state(DownloadState::Failed(err.to_string()));
+        if let Err(err) = start_worker(
+            Arc::clone(&self.client),
+            Arc::clone(&self.entries),
+            self.state_path.clone(),
+            Arc::clone(&self.save_lock),
+            entry,
+        ) {
+            self.entries().remove(&id.get());
             return Err(err);
         }
         Ok(id)
@@ -485,7 +981,13 @@ impl DownloadManager for HttpDownloads {
         }
         entry.pause.store(false, Ordering::Relaxed);
         entry.set_state(DownloadState::Queued);
-        start_worker(Arc::clone(&self.client), entry)
+        start_worker(
+            Arc::clone(&self.client),
+            Arc::clone(&self.entries),
+            self.state_path.clone(),
+            Arc::clone(&self.save_lock),
+            entry,
+        )
     }
 
     fn cancel(&self, id: DownloadId) -> Result<(), NetError> {
@@ -508,6 +1010,7 @@ impl DownloadManager for HttpDownloads {
         let _ = std::fs::remove_file(&part);
         let _ = std::fs::remove_file(&entry.spec.destination);
         entry.set_state(DownloadState::Cancelled);
+        self.save();
         Ok(())
     }
 
@@ -516,7 +1019,6 @@ impl DownloadManager for HttpDownloads {
     }
 
     fn list(&self) -> Vec<DownloadProgress> {
-        // Newest first.
         self.entries()
             .values()
             .rev()
@@ -525,20 +1027,11 @@ impl DownloadManager for HttpDownloads {
     }
 }
 
-fn start_worker(client: Arc<dyn HttpClient>, entry: Arc<Entry>) -> Result<(), NetError> {
-    std::thread::Builder::new()
-        .name("nexus-download".to_owned())
-        .spawn(move || run(client, entry))
-        .map(|_| ())
-        .map_err(|err| NetError::Transport(format!("cannot start a download worker: {err}")))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::net::{Ipv4Addr, TcpListener, TcpStream};
-    use std::path::PathBuf;
 
     /// Serves one byte pattern with `Content-Length` and byte ranges.
     fn range_server(body: &'static [u8]) -> std::net::SocketAddr {
@@ -574,7 +1067,7 @@ mod tests {
         let range = head
             .lines()
             .find_map(|line| {
-                let lower = line.to_ascii_lowercase();
+                let lower = line.trim_end().to_ascii_lowercase();
                 lower
                     .strip_prefix("range: bytes=")
                     .map(|value| value.to_owned())
@@ -630,9 +1123,12 @@ mod tests {
         dir
     }
 
+    fn client() -> Arc<dyn HttpClient> {
+        Arc::new(crate::hyper_client::HyperClient::new().expect("client"))
+    }
+
     fn manager() -> HttpDownloads {
-        let client = Arc::new(crate::hyper_client::HyperClient::new().expect("client"));
-        HttpDownloads::new(client)
+        HttpDownloads::new(client())
     }
 
     fn wait_done(manager: &HttpDownloads, id: DownloadId) -> DownloadState {
@@ -655,9 +1151,22 @@ mod tests {
         }
     }
 
+    fn wait_state(manager: &HttpDownloads, id: DownloadId, wanted: DownloadState) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            if manager.progress(id).expect("progress").state == wanted {
+                return true;
+            }
+            if std::time::Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+    }
+
     #[test]
-    fn downloads_a_file_in_segments() {
-        static BODY: &[u8] = &[7_u8; 200_000];
+    fn downloads_a_file_in_parallel_segments() {
+        static BODY: &[u8] = &[7_u8; 600_000];
         let addr = range_server(BODY);
         let dir = scratch("segments");
         let manager = manager();
@@ -716,63 +1225,6 @@ mod tests {
     }
 
     #[test]
-    fn resumes_from_the_partial_file() {
-        static BODY: &[u8] = &[3_u8; 120_000];
-        let addr = range_server(BODY);
-        let dir = scratch("resume");
-        let destination = dir.join("resume.bin");
-        // Pretend the first 40 000 bytes already arrived.
-        std::fs::write(
-            destination.with_file_name("resume.bin.part"),
-            &BODY[..40_000],
-        )
-        .expect("seed partial");
-
-        let manager = manager();
-        let id = manager
-            .enqueue(DownloadSpec {
-                url: url::Url::parse(&format!("http://{addr}/resume.bin")).expect("url"),
-                destination: destination.clone(),
-                segments: 1,
-                expected_sha256: None,
-                referrer: None,
-                limit_bps: None,
-            })
-            .expect("enqueue");
-        assert_eq!(wait_done(&manager, id), DownloadState::Completed);
-        let written = std::fs::read(&destination).expect("read");
-        assert_eq!(written.len(), BODY.len());
-        assert_eq!(written, BODY);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn cancel_removes_the_partial_file() {
-        static BODY: &[u8] = &[1_u8; 400_000];
-        let addr = range_server(BODY);
-        let dir = scratch("cancel");
-        let manager = manager();
-        let id = manager
-            .enqueue(DownloadSpec {
-                url: url::Url::parse(&format!("http://{addr}/cancel.bin")).expect("url"),
-                destination: dir.join("cancel.bin"),
-                segments: 4,
-                expected_sha256: None,
-                referrer: None,
-                limit_bps: None,
-            })
-            .expect("enqueue");
-        manager.cancel(id).expect("cancel");
-        assert_eq!(
-            manager.progress(id).expect("progress").state,
-            DownloadState::Cancelled
-        );
-        assert!(!dir.join("cancel.bin").exists());
-        assert!(!dir.join("cancel.bin.part").exists());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn pause_mid_transfer_keeps_partial_data_and_resume_finishes() {
         static BODY: &[u8] = &[9_u8; 640_000];
         let addr = range_server(BODY);
@@ -802,21 +1254,84 @@ mod tests {
         );
 
         manager.resume(id).expect("resume");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        loop {
-            let state = manager.progress(id).expect("progress").state;
-            if state == DownloadState::Completed {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "resume did not finish: {state:?}"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
+        assert!(
+            wait_state(&manager, id, DownloadState::Completed),
+            "resume did not finish"
+        );
         let written = std::fs::read(&destination).expect("read");
         assert_eq!(written.len(), BODY.len());
         assert_eq!(written, BODY);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_paused_download_survives_a_manager_restart() {
+        static BODY: &[u8] = &[5_u8; 1_100_000];
+        let addr = range_server(BODY);
+        let dir = scratch("restart");
+        let state_file = dir.join("downloads.json");
+        let destination = dir.join("big.bin");
+        let id = {
+            let manager = HttpDownloads::open(client(), &state_file);
+            let id = manager
+                .enqueue(DownloadSpec {
+                    url: url::Url::parse(&format!("http://{addr}/big.bin")).expect("url"),
+                    destination: destination.clone(),
+                    segments: 4,
+                    expected_sha256: None,
+                    referrer: None,
+                    limit_bps: Some(512 * 1024),
+                })
+                .expect("enqueue");
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            manager.pause(id).expect("pause");
+            assert_eq!(wait_done(&manager, id), DownloadState::Paused);
+            id
+        };
+        assert!(state_file.exists(), "state file should have been written");
+
+        // A fresh manager, as if the browser had been closed and reopened.
+        let reopened = HttpDownloads::open(client(), &state_file);
+        let listed = reopened.list();
+        assert_eq!(listed.len(), 1, "unfinished download should be restored");
+        assert_eq!(listed[0].state, DownloadState::Paused);
+        assert_eq!(listed[0].id, id);
+        assert!(listed[0].downloaded > 0);
+
+        reopened.resume(id).expect("resume after restart");
+        assert!(
+            wait_state(&reopened, id, DownloadState::Completed),
+            "restarted download did not finish"
+        );
+        let written = std::fs::read(&destination).expect("read");
+        assert_eq!(written.len(), BODY.len());
+        assert_eq!(written, BODY);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancel_removes_the_partial_file() {
+        static BODY: &[u8] = &[1_u8; 400_000];
+        let addr = range_server(BODY);
+        let dir = scratch("cancel");
+        let manager = manager();
+        let id = manager
+            .enqueue(DownloadSpec {
+                url: url::Url::parse(&format!("http://{addr}/cancel.bin")).expect("url"),
+                destination: dir.join("cancel.bin"),
+                segments: 4,
+                expected_sha256: None,
+                referrer: None,
+                limit_bps: None,
+            })
+            .expect("enqueue");
+        manager.cancel(id).expect("cancel");
+        assert_eq!(
+            manager.progress(id).expect("progress").state,
+            DownloadState::Cancelled
+        );
+        assert!(!dir.join("cancel.bin").exists());
+        assert!(!dir.join("cancel.bin.part").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

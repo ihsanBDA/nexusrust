@@ -311,6 +311,20 @@ its own process. What the numbers need before they can be called a verdict is a
 run on hardware-accelerated Linux and on Windows; until then the gates are
 reported as unverified, not as passed.
 
+Functional follow-up after the retest closeout: browser shortcuts are now
+captured inside the page (`keydown`, capture phase) and sent to the host through
+the wry IPC bridge (`window.ipc.postMessage`), so Ctrl+T/W/L/F/R, Ctrl+Shift+R,
+Ctrl+Tab, F5 and Alt+Left/Right work while the WebView has focus on all three
+platforms (an in-page `keydown` is ignored when egui already consumed the key,
+so the two paths do not double-fire). Also landed: `:private` and a Private tab
+button in the container panel; an arithmetic evaluator for the omnibox
+(`2+2*10` shows `22`, no `eval`, tested parser); `:clear` (history + session,
+bookmarks/vault/containers kept), `:containers`, `:limits`, `:extensions`,
+`:settings`; downloads now run one thread per range segment (true parallel
+ranges), persist their plan in `<profile>/downloads.json` after every chunk, and
+come back as Paused after a browser restart with a resume from the recorded
+offsets.
+
 ## 6. Benchmark gates
 
 Measured by a harness in `nexus-cli` (Phase 1), not by feel. Linux uses

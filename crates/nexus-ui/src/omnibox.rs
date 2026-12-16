@@ -31,6 +31,8 @@ pub enum OmniboxCommand {
     Pip,
     /// `:lite` - toggle text-only mode
     Lite,
+    /// `:private` - open a private tab
+    Private,
     /// `:extensions`
     Extensions,
     /// `:clear` - clear browsing data
@@ -52,6 +54,7 @@ impl OmniboxCommand {
             "reader" => Some(Self::Reader),
             "pip" => Some(Self::Pip),
             "lite" => Some(Self::Lite),
+            "private" => Some(Self::Private),
             "extensions" => Some(Self::Extensions),
             "clear" => Some(Self::ClearData),
             _ => None,
