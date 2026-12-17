@@ -54,6 +54,15 @@
         <div class="skeleton" aria-hidden="true"></div>
       </div>
 
+      <div class="notice">
+        <strong>macOS first launch.</strong>
+        The build is not notarized yet, so Gatekeeper blocks it the first time. After dragging
+        NexusRust into Applications, run this in Terminal (or allow it in System Settings &rarr;
+        Privacy &amp; Security &rarr; Open Anyway):
+        <pre><code>xattr -dr com.apple.quarantine /Applications/NexusRust.app && open /Applications/NexusRust.app</code></pre>
+        <button class="copy-btn" type="button" data-copy="xattr -dr com.apple.quarantine /Applications/NexusRust.app && open /Applications/NexusRust.app">Copy command</button>
+      </div>
+
       <noscript>
         <div class="notice">
           <strong>JavaScript is off, so the manifest cannot be rendered.</strong>
