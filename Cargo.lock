@@ -2521,7 +2521,7 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "nexus-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "clap",
  "eframe",
@@ -2543,7 +2543,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -2553,7 +2553,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-engine"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "nexus-core",
  "serde",
@@ -2565,7 +2565,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-ext"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "nexus-core",
  "serde",
@@ -2577,7 +2577,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-net"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "adblock",
  "bytes",
@@ -2598,7 +2598,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-privacy"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "nexus-core",
  "serde",
@@ -2608,7 +2608,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-storage"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -2626,7 +2626,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-ui"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "nexus-core",
  "nexus-engine",

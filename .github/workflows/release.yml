@@ -193,7 +193,14 @@ jobs:
           codesign --force --deep --sign - "$APP" || \
             echo "::warning::ad-hoc codesign failed; the dmg will need a Gatekeeper override"
 
-          hdiutil create -volname "NexusRust" -srcfolder "$APP" -ov -format UDZO \
+          # Drag-to-install layout: the app next to an /Applications symlink.
+          STAGE="target/dmg-stage"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          ditto "$APP" "$STAGE/NexusRust.app"
+          ln -s /Applications "$STAGE/Applications"
+
+          hdiutil create -volname "NexusRust" -srcfolder "$STAGE" -ov -format UDZO \
             "dist/NexusRust-$VERSION-universal.dmg"
 
       # ---------------- Linux ----------------
